@@ -51,7 +51,7 @@
 #define TITLE_Y 0
 #define PATH_Y 13
 #define LIST_Y 29
-#define META_Y 265
+#define META_Y 264
 #define FOOTER_Y 307
 #define TEXT_X 1
 #define TEXT_COLS 53
@@ -172,16 +172,24 @@ static void draw_rule(int y)
   draw_rect_spi(0, y, UI_WIDTH - 1, y, COLOR_RULE);
 }
 
+/* Draw a reverse-video keycap followed by its normal action label. */
+static void draw_shortcut(int x, const char *key, const char *action)
+{
+  int key_cols = (int)strlen(key);
+  draw_field(x, FOOTER_Y, key, key_cols, COLOR_FOOTER, COLOR_FG);
+  x += key_cols * UI_TEXT_WIDTH;
+  draw_field(x, FOOTER_Y, action, (int)strlen(action), COLOR_FG, COLOR_FOOTER);
+}
+
 static void draw_footer(void)
 {
   draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
-  const char *help = tr("F1-HELP", "F1-AYUDA");
-  draw_field(TEXT_X, FOOTER_Y,
-             tr("Up/Down Select  Enter Open  BS Back",
-                "Arr/Abj Elegir  Enter Abrir  BS Atr\240s"),
-             43, COLOR_FG, COLOR_FOOTER);
-  draw_field(UI_WIDTH - 1 - (int)strlen(help) * UI_TEXT_WIDTH,
-             FOOTER_Y, help, (int)strlen(help), COLOR_PATH, COLOR_FOOTER);
+  draw_shortcut(TEXT_X, " \030\031 ", tr(" Select", " Elegir"));
+  draw_shortcut(TEXT_X + 12 * UI_TEXT_WIDTH, " ENT ", tr(" Open", " Abrir"));
+  draw_shortcut(TEXT_X + 24 * UI_TEXT_WIDTH, " BS ", tr(" Back", " Volver"));
+  const char *action = tr("-HELP", "-AYUDA");
+  draw_shortcut(UI_WIDTH - 1 - (4 + (int)strlen(action)) * UI_TEXT_WIDTH,
+                " F1 ", action);
 }
 
 /* Status producers continue to use their existing English messages. */
@@ -232,13 +240,13 @@ static void format_file_size(off_t size, int type, char *buf, size_t buf_size)
   else if (size >= 1024 * 1024)
   {
     double mb = size / (1024.0 * 1024.0);
-    snprintf(buf, buf_size, "%.1fMB", mb);
+    snprintf(buf, buf_size, "%.1f MB", mb);
   }
   else
   {
     int kb = size / 1024;
     if (kb < 1) kb = 1;
-    snprintf(buf, buf_size, "%dKB", kb);
+    snprintf(buf, buf_size, "%d KB", kb);
   }
 }
 
@@ -475,7 +483,7 @@ static void ui_draw_directory_list(void)
 static void ui_draw_status_bar(void)
 {
   if (help_open) return;
-  draw_rule(264);
+  draw_rule(263);
   draw_filled_rect(0, META_Y, UI_WIDTH, 3 * FONT_HEIGHT, COLOR_BG);
   char line[TEXT_COLS + 1];
   char translated[256];
@@ -545,7 +553,7 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, TITLE_Y, tr("PicoLoader - Help", "PicoLoader - Ayuda"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, PATH_Y, tr("Keyboard", "Teclado"), COLOR_PATH, COLOR_BG);
   draw_rule(27);
-  draw_text(TEXT_X, 42, tr("Up / Down   Select entry", "Arr / Abj   Seleccionar entrada"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 42, tr("\030 / \031       Select entry", "\030 / \031       Seleccionar entrada"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 55, tr("Enter       Open / Load", "Enter       Abrir / Cargar"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 68, tr("Backspace   Parent directory", "Backspace   Carpeta anterior"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 81, tr("F1          Close help", "F1          Cerrar ayuda"), COLOR_FG, COLOR_BG);
@@ -557,7 +565,8 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, 182, tr("F2 toggles EN/ES for this session", "F2 alterna EN/ES en esta sesi\242n"), COLOR_META, COLOR_BG);
   draw_rule(305);
   draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
-  draw_text(TEXT_X, FOOTER_Y, tr("F1-BACK   F2-LANGUAGE", "F1-VOLVER   F2-IDIOMA"), COLOR_PATH, COLOR_FOOTER);
+  draw_shortcut(TEXT_X, " F1 ", tr("-BACK", "-VOLVER"));
+  draw_shortcut(TEXT_X + 14 * UI_TEXT_WIDTH, " F2 ", tr("-LANGUAGE", "-IDIOMA"));
 }
 
 void move_selection(int dir)
