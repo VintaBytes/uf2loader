@@ -216,15 +216,20 @@ static void load_directory(const char *path)
     entry_count = 0;
     return;
   }
-  set_default_entry();
+  entry_count = 0;
+  if (strcmp(path, FW_PATH) == 0)
+  {
+    set_default_entry();
+    entry_count = 1;
+  }
 
-  entry_count = 1;
   while ((f_readdir(&dir, &fno)) == FR_OK && entry_count < MAX_ENTRIES)
   {
     if (fno.fname[0] == 0) break;                                // end of dir
     if (fno.fname[0] == '.') continue;                           // hide dotfiles
     if (fno.fattrib & AM_HID || fno.fattrib & AM_SYS) continue;  // hide hidden files
-    if (has_suffix(fno.fname, ".uf2") == false) continue;        // hide non uf2 files
+    bool is_dir = (fno.fattrib & AM_DIR) != 0;
+    if (!is_dir && !has_suffix(fno.fname, ".uf2")) continue;
 
     strlcpy(entries[entry_count].name, fno.fname, sizeof(entries[entry_count].name));
 
@@ -233,8 +238,8 @@ static void load_directory(const char *path)
     snprintf(full_path, sizeof(full_path), "%s/%s", path, fno.fname);
 
     // Determine if the entry is a directory and get file size
-    entries[entry_count].type = (fno.fattrib & AM_DIR) ? ENTRY_IS_DIR : ENTRY_IS_FILE;
-    entries[entry_count].file_size = (fno.fattrib & AM_DIR) ? 0 : fno.fsize;
+    entries[entry_count].type = is_dir ? ENTRY_IS_DIR : ENTRY_IS_FILE;
+    entries[entry_count].file_size = is_dir ? 0 : fno.fsize;
     entry_count++;
   }
   f_closedir(&dir);
@@ -259,12 +264,7 @@ static void ui_draw_empty_tip()
   // COLOR_BG);
 
   draw_text(UI_X + 2, y + 2, "No .uf2 files in folder", COLOR_FG, COLOR_BG);
-  draw_text(UI_X + 2, y + 12 + 2, "Please copy .uf2 files to the", COLOR_FG, COLOR_BG);
-  draw_text(UI_X + 2, y + 24 + 2, FW_PATH " folder", COLOR_FG, COLOR_BG);
-
-  set_default_entry();
-  // Draw the entry using the helper function
-  ui_draw_directory_entry(0);
+  draw_text(UI_X + 2, y + 12 + 2, "Backspace to go back", COLOR_FG, COLOR_BG);
 }
 
 // Draw the current path header
@@ -478,7 +478,7 @@ static void ui_set_default_status()
 {
   if (entry_count == 0)
   {
-    text_directory_ui_set_status("Enter to load.");
+    text_directory_ui_set_status("Backspace to return.");
     ui_draw_empty_tip();
   }
   else
@@ -503,6 +503,8 @@ static void ui_refresh(void)
 
 void move_selection(int dir)
 {
+  if (entry_count <= 0) return;
+
   last_selected_index = selected_index;
 
   selected_index = (selected_index + dir) % entry_count;
@@ -555,12 +557,11 @@ void process_key_event()
       move_selection(1);
       break;
     case KEY_ENTER:
-      if (entry_count == 0)
+      if (entry_count <= 0)
       {
-        // directly load app from flash
-        final_callback(NULL);
+        break;
       }
-      if (entry_count > 0)
+
       {
         switch (entries[selected_index].type)
         {
