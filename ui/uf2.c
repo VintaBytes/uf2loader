@@ -133,6 +133,61 @@ bool handle_boot_stage2(const struct uf2_block* b) { return false; }
 
 #endif
 
+/* Inspect at most two headers, without changing loader state or flash. */
+enum uf2_inspection_e __attribute__((optimize("-O0"))) uf2_inspect_header(const char *filename)
+{
+  FIL fp;
+  struct uf2_block *b = &_block_buf;
+  unsigned int n;
+  enum uf2_inspection_e result = UF2_INSPECT_UNKNOWN;
+  if (f_open(&fp, filename, FA_READ) != FR_OK) return result;
+  if (!f_size(&fp) || f_size(&fp) % sizeof(*b)) {
+    result = UF2_INSPECT_BLOCKED;
+    goto done;
+  }
+  for (int i = 0; i < 2; ++i) {
+    if (f_read(&fp, b, sizeof(*b), &n) != FR_OK) goto done;
+    if (n != sizeof(*b) || b->magic_start0 != UF2_MAGIC_START0 ||
+        b->magic_start1 != UF2_MAGIC_START1 || b->magic_end != UF2_MAGIC_END ||
+        (b->flags & UF2_FLAG_NOT_MAIN_FLASH) ||
+        b->payload_size != FLASH_PAGE_SIZE || !b->num_blocks ||
+        b->block_no >= b->num_blocks || b->target_addr % FLASH_PAGE_SIZE) {
+      result = UF2_INSPECT_BLOCKED;
+      goto done;
+    }
+#if PICO_RP2350
+    if (!i && (b->flags & UF2_FLAG_FAMILY_ID_PRESENT) &&
+        b->file_size == ABSOLUTE_FAMILY_ID && b->block_no == 0 &&
+        b->target_addr == 0x10FFFF00) continue;
+#endif
+    if (!(b->flags & UF2_FLAG_FAMILY_ID_PRESENT)) goto done;
+    if (!family_valid(b->file_size)) {
+      result = UF2_INSPECT_BLOCKED;
+      goto done;
+    }
+#if ENABLE_RAM_APPS
+    if (b->target_addr >= SRAM_BASE && b->target_addr < SRAM_END) {
+      result = UF2_INSPECT_RAM;
+      goto done;
+    }
+#endif
+    uintptr_t end = (uintptr_t)bl_info_get_flash_end();
+    if (!end) goto done;
+    if (b->target_addr < XIP_BASE || b->target_addr >= end) {
+      result = UF2_INSPECT_BLOCKED;
+      goto done;
+    }
+    /* A matching family is not proof of compatibility with the resident loader. */
+    result = UF2_INSPECT_MATCH;
+    if (b->target_addr % FLASH_SECTOR_SIZE) result = UF2_INSPECT_BLOCKED;
+    else if (b->target_addr != XIP_BASE) result = UF2_INSPECT_WARNING;
+    goto done;
+  }
+done:
+  f_close(&fp);
+  return result;
+}
+
 char* get_short_path(const char* path)
 {
   static char sfn_path[512];
