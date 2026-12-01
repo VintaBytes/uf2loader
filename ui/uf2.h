@@ -14,3 +14,13 @@ enum uf2_result_e load_application_from_uf2(const char *filename);
 /* Information from the most recent rejected family-tagged block. */
 const char *uf2_rejected_family_name(void);
 uint32_t uf2_rejected_family_id(void);
+
+/* Read-only inspection; a matching header does not guarantee bootability. */
+enum uf2_inspection_e {
+  UF2_INSPECT_UNKNOWN = 0,
+  UF2_INSPECT_MATCH,
+  UF2_INSPECT_WARNING,
+  UF2_INSPECT_BLOCKED,
+  UF2_INSPECT_RAM
+};
+enum uf2_inspection_e uf2_inspect_header(const char *filename);
