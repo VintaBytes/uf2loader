@@ -36,6 +36,21 @@ typedef struct
 static struct uf2_block _block_buf __attribute((aligned(256)));
 static prog_state_t s __attribute((aligned(4)));
 
+/* Format only a family actually observed in a rejected UF2 block. */
+const char *uf2_rejected_family_name(void)
+{
+  switch (s.family_id)
+  {
+    case RP2040_FAMILY_ID: return "RP2040";
+    case RP2350_ARM_NS_FAMILY_ID: return "RP2350 ARM NS";
+    case RP2350_ARM_S_FAMILY_ID: return "RP2350 ARM S";
+    case RP2350_RISCV_FAMILY_ID: return "RP2350 RISC-V";
+    default: return NULL;
+  }
+}
+
+uint32_t uf2_rejected_family_id(void) { return s.family_id; }
+
 static bool check_generic_block(const struct uf2_block* b);
 static bool check_1st_block(const struct uf2_block* b);
 static bool check_block(const prog_state_t* s, const struct uf2_block* b);
