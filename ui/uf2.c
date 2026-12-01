@@ -165,6 +165,77 @@ char* get_short_path(const char* path)
   return sfn_path;
 }
 
+
+/* Read-only preflight for contiguous flash images supported by this loader.
+ * Keep RAM dispatch in the existing loader until its format is validated separately.
+ * Accept the two existing RP2350-E10 numbering conventions. */
+static enum uf2_result_e __attribute__((optimize("-O0"))) preflight_flash(FIL *fp)
+{
+  struct uf2_block *b = &_block_buf;
+  uint32_t count = 0, total = 0, first = 0, family = 0;
+  bool dummy = false, legacy = false, tagged = false;
+  unsigned int n;
+  for (;;)
+  {
+    if (f_read(fp, b, sizeof(*b), &n) != FR_OK) return UF2_UNKNOWN;
+    if (!n) break;
+    if (n != sizeof(*b)) return UF2_BAD;
+    if (b->magic_start0 != UF2_MAGIC_START0 ||
+        b->magic_start1 != UF2_MAGIC_START1 || b->magic_end != UF2_MAGIC_END ||
+        (b->flags & UF2_FLAG_NOT_MAIN_FLASH) || b->payload_size != FLASH_PAGE_SIZE ||
+        !b->num_blocks || b->block_no >= b->num_blocks ||
+        b->target_addr % FLASH_PAGE_SIZE) return UF2_BAD;
+#if PICO_RP2350
+    if (!count && !dummy && (b->flags & UF2_FLAG_FAMILY_ID_PRESENT) &&
+        b->file_size == ABSOLUTE_FAMILY_ID && b->block_no == 0 &&
+        b->target_addr == 0x10FFFF00)
+    {
+      dummy = true;
+      legacy = b->num_blocks != 2;
+      if (legacy) total = b->num_blocks - 1;
+      continue;
+    }
+#endif
+    bool block_tagged = (b->flags & UF2_FLAG_FAMILY_ID_PRESENT) != 0;
+    if (block_tagged && !family_valid(b->file_size))
+    {
+      s.family_id = b->file_size;
+      return UF2_WRONG_PLATFORM;
+    }
+#if ENABLE_RAM_APPS
+    if (!count && b->target_addr >= SRAM_BASE && b->target_addr < SRAM_END)
+    {
+      /* Do not change existing RAM application semantics in this flash-only pass. */
+      return f_lseek(fp, 0) == FR_OK ? UF2_LOADED : UF2_UNKNOWN;
+    }
+#endif
+    if (!count)
+    {
+      first = b->target_addr;
+      tagged = block_tagged;
+      family = b->file_size;
+      if (legacy && b->num_blocks != total + 1) return UF2_BAD;
+      total = b->num_blocks - (legacy ? 1u : 0u);
+      if (!total || first < XIP_BASE || first >= prog_area_end ||
+          first % FLASH_SECTOR_SIZE ||
+          total > (prog_area_end - first) / FLASH_PAGE_SIZE) return UF2_BAD;
+#if PICO_RP2350
+      /* Match the existing erase rounding, including its extra sector. */
+      uint64_t erase_size = ((uint64_t)total * FLASH_PAGE_SIZE + 0x1FFFu) &
+                            ~(uint64_t)(FLASH_SECTOR_SIZE - 1u);
+      if (erase_size > prog_area_end - first) return UF2_BAD;
+#endif
+    }
+    if (count >= total || b->num_blocks != total + (legacy ? 1u : 0u) ||
+        b->block_no != count + (legacy ? 1u : 0u) ||
+        b->target_addr != first + count * FLASH_PAGE_SIZE ||
+        block_tagged != tagged || (tagged && b->file_size != family)) return UF2_BAD;
+    ++count;
+  }
+  if (!count || count != total) return UF2_BAD;
+  return f_lseek(fp, 0) == FR_OK ? UF2_LOADED : UF2_UNKNOWN;
+}
+
 // FIXME: hardfaults when compiled under -Os!
 // why is gcc producing unaligned reads?
 enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(const char* filename)
@@ -193,15 +264,27 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
     return UF2_UNKNOWN;
   }
 
+  text_directory_ui_set_status("Checking UF2...");
+  enum uf2_result_e preflight = preflight_flash(&fp);
+  if (preflight != UF2_LOADED)
+  {
+    f_close(&fp);
+    return preflight;
+  }
+
   struct uf2_block* b = &_block_buf;
 
   char status[80] = "";
 
-  while (f_read(&fp, b, sizeof(struct uf2_block), &bytes_read) == FR_OK)
+  while ((res = f_read(&fp, b, sizeof(struct uf2_block), &bytes_read)) == FR_OK)
   {
     if (bytes_read < sizeof(struct uf2_block))
     {
-      // Hit EOF
+      if (bytes_read != 0)
+      {
+        f_close(&fp);
+        return UF2_BAD;
+      }
       break;
     }
 
@@ -225,7 +308,11 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
       // if block contains proginfo area, set it to all 0xFF's
       bl_proginfo_clear(b->data, b->target_addr, b->payload_size);
 
-      FLASH_PROG(b->target_addr, b->data, FLASH_PAGE_SIZE);
+      if (FLASH_PROG(b->target_addr, b->data, FLASH_PAGE_SIZE) < 0)
+      {
+        f_close(&fp);
+        return UF2_UNKNOWN;
+      }
 
       s.num_blks_written++;
     }
@@ -245,10 +332,15 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
         if (FLASH_ERASE(b->target_addr, s.num_blks * b->payload_size) < 0)
         {
           // Don't even attempt to program if the erase fails
+          f_close(&fp);
           return UF2_UNKNOWN;
         }
 
-        FLASH_PROG(b->target_addr, b->data, FLASH_PAGE_SIZE);
+        if (FLASH_PROG(b->target_addr, b->data, FLASH_PAGE_SIZE) < 0)
+      {
+        f_close(&fp);
+        return UF2_UNKNOWN;
+      }
       }
 
       s.prog_addr = b->target_addr;
@@ -257,6 +349,7 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
   }
 
   f_close(&fp);
+  if (res != FR_OK) return UF2_UNKNOWN;
 
   DEBUG_PRINT("Number of blocks parsed: %d\n", s.num_blks_read);
   DEBUG_PRINT("Number of blocks to flash: %d\n", s.num_blks);
