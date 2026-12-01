@@ -10,6 +10,8 @@ add_executable(ui
   uf2.c
   key_event.c
   text_directory_ui.c
+  ui_text.c
+  font6x13_cp437.c
 )
 
 if (PICO_BOARD MATCHES "^pico(_w)?$")

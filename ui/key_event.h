@@ -13,6 +13,8 @@ typedef enum {
     KEY_ARROW_DOWN = 0xB6,
     KEY_BACKSPACE = 0x08,
     KEY_ENTER = 0x0A,
+    KEY_F1 = 0x81,
+    KEY_F2 = 0x82,
 } lv_key_t;
 
 void keypad_init(void);

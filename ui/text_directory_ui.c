@@ -29,6 +29,7 @@
 #include "lcdspi.h"
 #include "key_event.h"
 #include "text_directory_ui.h"
+#include "ui_text.h"
 #include "debug.h"
 
 #include "ff.h"
@@ -42,19 +43,32 @@
 #include "tusb.h"
 #endif
 
-// UI Layout Constants
-#define UI_WIDTH 280
-#define UI_HEIGHT 280
-#define UI_X 20  // Offset from top-left
-#define UI_Y 20
-#define HEADER_TITLE_HEIGHT 20  // Height for the title header
-#define PATH_HEADER_HEIGHT 16   // Height for the current path display
-#define STATUS_BAR_HEIGHT 16    // Height for the status bar
-
-// UI Colors
+// UI layout: 24 text rows on the 320x320 LCD, with 8 pixels of separators/gaps.
+#define UI_WIDTH 320
+#define UI_HEIGHT 320
+#define UI_X 0
+#define UI_Y 0
+#define TITLE_Y 0
+#define PATH_Y 13
+#define LIST_Y 29
+#define META_Y 265
+#define FOOTER_Y 307
+#define TEXT_X 1
+#define TEXT_COLS 53
 #define COLOR_BG BLACK
 #define COLOR_FG WHITE
-#define COLOR_HIGHLIGHT LITEGRAY
+#define COLOR_HIGHLIGHT RGB(25, 60, 107)
+#define COLOR_META RGB(140, 158, 173)
+#define COLOR_PATH RGB(99, 223, 239)
+#define COLOR_DIR RGB(222, 170, 66)
+#define COLOR_CURRENT RGB(82, 219, 132)
+#define COLOR_RULE RGB(64, 80, 92)
+#define COLOR_FOOTER RGB(20, 35, 49)
+
+_Static_assert(LIST_Y + ITEMS_PER_PAGE * FONT_HEIGHT <= META_Y, "list overlaps metadata");
+_Static_assert(META_Y + 3 * FONT_HEIGHT <= FOOTER_Y, "metadata overlaps footer");
+_Static_assert(FOOTER_Y + FONT_HEIGHT <= UI_HEIGHT, "footer outside screen");
+_Static_assert(TEXT_X + TEXT_COLS * UI_TEXT_WIDTH <= UI_WIDTH, "text outside screen");
 
 // Maximum number of directory entries
 #define MAX_ENTRIES 128
@@ -76,13 +90,11 @@ typedef struct
   uint16_t y;
 } dir_entry_t;
 
-// UI Layout Constants for file display
-#define FILE_NAME_X (UI_X + 4)
-#define FILE_NAME_AREA_WIDTH 200
-#define FILE_SIZE_X (UI_X + UI_WIDTH - 70)
-#define FILE_SIZE_AREA_WIDTH 60
-#define CHAR_WIDTH 8
-#define FILE_NAME_VISIBLE_CHARS (FILE_NAME_AREA_WIDTH / CHAR_WIDTH)
+// Symbol, name and size are independent fields.
+#define FILE_NAME_X 13
+#define FILE_NAME_VISIBLE_CHARS 40
+#define FILE_SIZE_X 253
+#define FILE_SIZE_COLS 11
 #define SCROLL_DELAY_MS 300
 
 #if PICO_RP2040
@@ -96,11 +108,13 @@ static char current_path[512] = FW_PATH;  // Current directory path
 static dir_entry_t entries[MAX_ENTRIES];  // Directory entries
 static int entry_count = 0;               // Number of entries in the current directory
 static int last_selected_index = 0, selected_index = 0;
-static uint8_t page_index = 0;
-static uint8_t last_page_index = 0;
+static int page_index = 0;
+static int last_page_index = -1;
 static uint8_t update_required = 0;
 static char status_message[256] = "";                     // Status message
 static final_selection_callback_t final_callback = NULL;  // Callback for file selection
+static bool spanish = false;
+static bool help_open = false;
 static uint32_t last_scrolling = 0;                       // for text scrolling in selected entry
 // Forward declarations
 static void load_directory(const char *path);
@@ -109,6 +123,8 @@ static void ui_draw_directory_list(void);
 static void ui_draw_directory_entry(int entry_idx);
 static void ui_draw_status_bar(void);
 static void ui_draw_empty_tip(void);
+static void ui_draw_help(void);
+static void ui_refresh(void);
 static void format_file_size(off_t size, int type, char *buf, size_t buf_size);
 static void get_scrolling_text(const char *text, char *out, size_t out_size, int visible_chars);
 
@@ -121,8 +137,82 @@ static void draw_filled_rect(int x, int y, int width, int height, int color)
 // Helper: Draw text at a specific position
 static void draw_text(int x, int y, const char *text, int foreground, int background)
 {
-  lcd_set_cursor(x, y);
-  lcd_print_string_color((char *)text, foreground, background);
+  ui_text_draw(x, y, text, TEXT_COLS, foreground, background);
+}
+
+/* UI strings use CP437 octal escapes for Spanish accents. File paths stay
+ * byte-for-byte unchanged for FatFs; filesystem encoding is a separate concern. */
+static const char *tr(const char *en, const char *es)
+{
+  return spanish ? es : en;
+}
+
+static void draw_field(int x, int y, const char *text, int cols, int fg, int bg)
+{
+  ui_text_draw(x, y, text, cols, fg, bg);
+}
+
+static void fit_text(const char *text, char *out, size_t capacity, int cols)
+{
+  if (!capacity) return;
+  if (cols < 0) cols = 0;
+  if ((size_t)cols >= capacity) cols = (int)capacity - 1;
+  size_t n = strlen(text);
+  if (n <= (size_t)cols) {
+    memcpy(out, text, n + 1);
+    return;
+  }
+  memcpy(out, text, (size_t)cols);
+  if (cols >= 3) memcpy(out + cols - 3, "...", 3);
+  out[cols] = '\0';
+}
+
+static void draw_rule(int y)
+{
+  draw_rect_spi(0, y, UI_WIDTH - 1, y, COLOR_RULE);
+}
+
+static void draw_footer(void)
+{
+  draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
+  const char *help = tr("F1-HELP", "F1-AYUDA");
+  draw_field(TEXT_X, FOOTER_Y,
+             tr("Up/Down Select  Enter Open  BS Back",
+                "Arr/Abj Elegir  Enter Abrir  BS Atr\240s"),
+             43, COLOR_FG, COLOR_FOOTER);
+  draw_field(UI_WIDTH - 1 - (int)strlen(help) * UI_TEXT_WIDTH,
+             FOOTER_Y, help, (int)strlen(help), COLOR_PATH, COLOR_FOOTER);
+}
+
+/* Status producers continue to use their existing English messages. */
+static const char *localized_status(const char *msg, char *out, size_t capacity)
+{
+  if (!spanish) return msg;
+  static const struct { const char *en, *es; } pairs[] = {
+    {"Loading app...", "Cargando aplicaci\242n..."},
+    {"Launching...", "Iniciando..."},
+    {"ERR: Not for this device", "ERR: No es para este equipo"},
+    {"ERR: Bad UF2 file", "ERR: Archivo UF2 inv\240lido"},
+    {"ERR: Unexpected error", "ERR: Error inesperado"},
+    {"ERR: File must be .uf2", "ERR: El archivo debe ser .uf2"},
+    {"Failed to mount SD card!", "No se pudo montar la SD"},
+    {"Remounting...", "Montando SD..."},
+    {"Failed to remount SD card!", "No se pudo remontar la SD"},
+    {"SD card removed.", "Tarjeta SD retirada"},
+    {"USB is connected", "USB conectado"},
+    {"ERR: Path too long", "ERR: Ruta demasiado larga"},
+    {"Invalid bootloader!", "Cargador inv\240lido"},
+    {"Erasing flash...", "Borrando flash..."},
+    {"Launching RAM-only app", "Iniciando aplicaci\242n RAM"}
+  };
+  for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i)
+    if (!strcmp(msg, pairs[i].en)) return pairs[i].es;
+  if (!strncmp(msg, "Loading ", 8)) {
+    snprintf(out, capacity, "Cargando %s", msg + 8);
+    return out;
+  }
+  if (!strncmp(msg, "SEL: ", 5)) return msg;
+  return msg;
 }
 
 /**
@@ -180,20 +270,22 @@ static void set_default_entry()
  */
 static void get_scrolling_text(const char *text, char *out, size_t out_size, int visible_chars)
 {
-  char scroll_buffer[512];
-  snprintf(scroll_buffer, sizeof(scroll_buffer), "%s   %s", text, text);
-
-  int scroll_len = strlen(text) + 3;
-  uint32_t time_ms = (time_us_64() / 1000) - last_scrolling;
-  int offset = (time_ms / SCROLL_DELAY_MS) % scroll_len;
-
-  int i;
-  for (i = 0; i < visible_chars && i < out_size - 1; i++)
-  {
-    int idx = (offset + i) % scroll_len;
-    out[i] = scroll_buffer[idx];
+  size_t len = strlen(text);
+  if (!out_size) return;
+  if (visible_chars < 0) visible_chars = 0;
+  if ((size_t)visible_chars >= out_size) visible_chars = (int)out_size - 1;
+  if (len <= (size_t)visible_chars) {
+    memcpy(out, text, len + 1);
+    return;
   }
-  out[i] = '\0';
+  size_t cycle = len + 3;
+  uint32_t elapsed = (uint32_t)(time_us_64() / 1000) - last_scrolling;
+  size_t offset = (elapsed / SCROLL_DELAY_MS) % cycle;
+  for (int i = 0; i < visible_chars; ++i) {
+    size_t idx = (offset + (size_t)i) % cycle;
+    out[i] = idx < len ? text[idx] : ' ';
+  }
+  out[visible_chars] = '\0';
 }
 
 bool has_suffix(const char *filename, const char *suffix)
@@ -214,6 +306,7 @@ static void load_directory(const char *path)
   if (res != FR_OK)
   {
     entry_count = 0;
+    selected_index = 0;
     return;
   }
   entry_count = 0;
@@ -233,10 +326,6 @@ static void load_directory(const char *path)
 
     strlcpy(entries[entry_count].name, fno.fname, sizeof(entries[entry_count].name));
 
-    // Build full path for stat
-    char full_path[512];
-    snprintf(full_path, sizeof(full_path), "%s/%s", path, fno.fname);
-
     // Determine if the entry is a directory and get file size
     entries[entry_count].type = is_dir ? ENTRY_IS_DIR : ENTRY_IS_FILE;
     entries[entry_count].file_size = is_dir ? 0 : fno.fsize;
@@ -249,41 +338,37 @@ static void load_directory(const char *path)
 // Draw the title header
 static void ui_draw_title(void)
 {
-  draw_rect_spi(UI_X, UI_Y, UI_X + UI_WIDTH - 1, UI_Y + HEADER_TITLE_HEIGHT, BLACK);
-  draw_text(UI_X + 2, UI_Y + 2, "PicoCalc UF2 Loader " PICO_PROGRAM_VERSION_STRING, WHITE, BLACK);
+  draw_filled_rect(0, TITLE_Y, UI_WIDTH, FONT_HEIGHT, COLOR_BG);
+  draw_field(TEXT_X, TITLE_Y, "PicoLoader " PICO_PROGRAM_VERSION_STRING,
+             43, COLOR_FG, COLOR_BG);
 }
 
 static void ui_draw_empty_tip()
 {
-  int y = UI_Y + UI_HEIGHT / 2;  // center
-  int y_start = UI_Y + HEADER_TITLE_HEIGHT + PATH_HEADER_HEIGHT;
-  draw_rect_spi(UI_X, y_start, UI_X + UI_WIDTH - 1, UI_Y + UI_HEIGHT - STATUS_BAR_HEIGHT - 1,
-                COLOR_BG);
-
-  // draw_rect_spi(UI_X, UI_Y + HEADER_TITLE_HEIGHT+1, UI_X + UI_WIDTH - 1, UI_Y + UI_HEIGHT - 2,
-  // COLOR_BG);
-
-  draw_text(UI_X + 2, y + 2, "No .uf2 files in folder", COLOR_FG, COLOR_BG);
-  draw_text(UI_X + 2, y + 12 + 2, "Backspace to go back", COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X + 6, LIST_Y + 6 * FONT_HEIGHT,
+            tr("No UF2 files or directories", "Sin archivos UF2 ni carpetas"), COLOR_META, COLOR_BG);
+  draw_text(TEXT_X + 6, LIST_Y + 7 * FONT_HEIGHT,
+            tr("Backspace to go back", "Backspace para volver"), COLOR_FG, COLOR_BG);
 }
 
 // Draw the current path header
 void text_directory_ui_update_path(void)
 {
-  char path_header[300];
-  if (!sd_insert_state)
-  {
-    snprintf(path_header, sizeof(path_header), "SD card not found");
+  char path[44];
+  char counter[10];
+  draw_filled_rect(0, PATH_Y, UI_WIDTH, FONT_HEIGHT, COLOR_BG);
+  if (!sd_insert_state) {
+    fit_text(tr("SD card not found", "Tarjeta SD ausente"), path, sizeof(path), 43);
+  } else {
+    size_t len = strlen(current_path);
+    if (len <= 40) snprintf(path, sizeof(path), "SD:%s", current_path);
+    else snprintf(path, sizeof(path), "SD:...%s", current_path + len - 37);
   }
-  else
-  {
-    snprintf(path_header, sizeof(path_header), "Path: SD%s", current_path);
-  }
-  int y = UI_Y + HEADER_TITLE_HEIGHT;
-  draw_rect_spi(UI_X, y, UI_X + UI_WIDTH - 1, y + PATH_HEADER_HEIGHT - 1, COLOR_BG);
-  draw_text(UI_X + 2, y + 2, path_header, COLOR_FG, COLOR_BG);
-  draw_line_spi(UI_X, y + PATH_HEADER_HEIGHT - 2, UI_X + UI_WIDTH - 1, y + PATH_HEADER_HEIGHT - 2,
-                COLOR_FG);
+  draw_field(TEXT_X, PATH_Y, path, 43, COLOR_PATH, COLOR_BG);
+  snprintf(counter, sizeof(counter), "%d/%d", entry_count ? selected_index + 1 : 0, entry_count);
+  draw_field(UI_WIDTH - 1 - (int)strlen(counter) * UI_TEXT_WIDTH,
+             PATH_Y, counter, (int)strlen(counter), COLOR_META, COLOR_BG);
+  draw_rule(27);
 }
 
 /**
@@ -296,55 +381,38 @@ void text_directory_ui_update_path(void)
  */
 static void ui_draw_directory_entry(int entry_idx)
 {
-  int y_start = UI_Y + HEADER_TITLE_HEIGHT + PATH_HEADER_HEIGHT;
-  int posY = y_start + (entry_idx % ITEMS_PER_PAGE) * (FONT_HEIGHT + ENTRY_PADDING);
-  int is_selected = (entry_idx == selected_index);
-  entries[entry_idx].x = FILE_NAME_X;
-  entries[entry_idx].y = posY;
-  // Highlight background for selected item
-  if (is_selected)
-  {
-    draw_rect_spi(UI_X, posY - 1, UI_X + UI_WIDTH - 1, posY + FONT_HEIGHT, COLOR_HIGHLIGHT);
+  if (entry_idx < page_index || entry_idx >= page_index + ITEMS_PER_PAGE ||
+      entry_idx < 0 || entry_idx >= entry_count) return;
+  int y = LIST_Y + (entry_idx - page_index) * FONT_HEIGHT;
+  const dir_entry_t *entry = &entries[entry_idx];
+  bool selected = entry_idx == selected_index;
+  int bg = selected ? COLOR_HIGHLIGHT : COLOR_BG;
+  int fg = COLOR_FG;
+  const char *symbol = " ";
+  int symbol_color = COLOR_FG;
+  if (entry->type == ENTRY_IS_DIR) {
+    symbol = ">";
+    symbol_color = COLOR_DIR;
+    if (!selected) fg = COLOR_DIR;
+  } else if (entry->type == ENTRY_IS_LAST_APP) {
+    symbol = "*";
+    symbol_color = COLOR_CURRENT;
   }
 
-  // Prepare filename with directory indicator
-  char full_file_name[300];
-  snprintf(full_file_name, sizeof(full_file_name), "%s%s", entries[entry_idx].name,
-           (entries[entry_idx].type == ENTRY_IS_DIR) ? "/" : "");
+  draw_filled_rect(0, y, FILE_NAME_X - 1, FONT_HEIGHT, COLOR_BG);
+  draw_filled_rect(FILE_NAME_X - 1, y, UI_WIDTH - FILE_NAME_X + 1, FONT_HEIGHT, bg);
+  draw_field(TEXT_X, y, symbol, 1, symbol_color, COLOR_BG);
+  char name[FILE_NAME_VISIBLE_CHARS + 1];
+  if (selected) get_scrolling_text(entry->name, name, sizeof(name), FILE_NAME_VISIBLE_CHARS);
+  else fit_text(entry->name, name, sizeof(name), FILE_NAME_VISIBLE_CHARS);
+  draw_field(FILE_NAME_X, y, name, FILE_NAME_VISIBLE_CHARS, fg, bg);
 
-  // Prepare display text with scrolling for selected items
-  char display_buffer[300];
-  if (is_selected && strlen(full_file_name) > FILE_NAME_VISIBLE_CHARS)
-  {
-    // Use scrolling text for selected long filenames
-    get_scrolling_text(full_file_name, display_buffer, sizeof(display_buffer),
-                       FILE_NAME_VISIBLE_CHARS);
-  }
-  else
-  {
-    // For non-selected or short filenames
-    if (strlen(full_file_name) > FILE_NAME_VISIBLE_CHARS)
-    {
-      // Truncate with ellipsis
-      strlcpy(display_buffer, full_file_name, FILE_NAME_VISIBLE_CHARS - 3);
-      strcat(display_buffer, "...");
-    }
-    else
-    {
-      strlcpy(display_buffer, full_file_name, sizeof(display_buffer));
-    }
-  }
-
-  // Format and display file size
-  char size_buffer[20];
-  format_file_size(entries[entry_idx].file_size, entries[entry_idx].type, size_buffer,
-                   sizeof(size_buffer));
-
-  // Draw filename and file size
-  draw_text(FILE_NAME_X, posY, display_buffer, is_selected ? COLOR_BG : COLOR_FG,
-            is_selected ? COLOR_HIGHLIGHT : COLOR_BG);
-  draw_text(FILE_SIZE_X, posY, size_buffer, is_selected ? COLOR_BG : COLOR_FG,
-            is_selected ? COLOR_HIGHLIGHT : COLOR_BG);
+  char size[20];
+  format_file_size(entry->file_size, entry->type, size, sizeof(size));
+  size_t len = strlen(size);
+  if (len > FILE_SIZE_COLS) len = FILE_SIZE_COLS;
+  draw_field(UI_WIDTH - 1 - (int)len * UI_TEXT_WIDTH, y, size, (int)len,
+             selected ? COLOR_FG : COLOR_META, bg);
 }
 
 /**
@@ -354,188 +422,178 @@ static void ui_draw_directory_entry(int entry_idx)
  */
 static void ui_update_selected_entry()
 {
-  if (last_selected_index != selected_index)
-  {
-    uint16_t y = entries[last_selected_index % ITEMS_PER_PAGE].y;
-    draw_rect_spi(UI_X, y - 1, UI_X + UI_WIDTH - 1, y + FONT_HEIGHT, COLOR_BG);
-    ui_draw_directory_entry(last_selected_index);
-    last_selected_index = selected_index;
-  }
+  if (last_selected_index != selected_index) ui_draw_directory_entry(last_selected_index);
   ui_draw_directory_entry(selected_index);
+  last_selected_index = selected_index;
 }
 
 static void ui_scroll_selected_entry()
 {
   static uint32_t last_scroll_update = 0;
-  uint32_t current_time = time_us_64() / 1000;
-
-  // Update scrolling text periodically
-  if (current_time - last_scroll_update > SCROLL_UPDATE_MS)
-  {
-    last_scroll_update = current_time;
-    // Only update the selected entry row if there are entries and a selected item might need
-    // scrolling
-    if (entry_count > 0 && selected_index >= 0 &&
-        strlen(entries[selected_index].name) + (entries[selected_index].type ? 1 : 0) >
-            FILE_NAME_VISIBLE_CHARS)
-    {
-      ui_update_selected_entry();
+  uint32_t now = (uint32_t)(time_us_64() / 1000);
+  if (help_open || entry_count <= 0 || selected_index < 0 || selected_index >= entry_count) return;
+  if (now - last_scroll_update >= SCROLL_UPDATE_MS) {
+    last_scroll_update = now;
+    if (strlen(entries[selected_index].name) > FILE_NAME_VISIBLE_CHARS) {
+      ui_draw_directory_entry(selected_index);
+      ui_draw_status_bar();
     }
   }
 }
 
 static void ui_clear_directory_list(void)
 {
-  if (entry_count < 1) return;
-  int y_start = UI_Y + HEADER_TITLE_HEIGHT + PATH_HEADER_HEIGHT;
-
-  for (int i = 1; i < entry_count; i++)
-  {
-    strlcpy(entries[entry_count].name, "", sizeof(entries[entry_count].name));
-    entries[entry_count].type = 0;
-    entries[entry_count].file_size = 0;
-  }
-
-  draw_rect_spi(UI_X, y_start, UI_X + UI_WIDTH - 1, UI_Y + UI_HEIGHT - STATUS_BAR_HEIGHT - 1,
-                COLOR_BG);
-
-  entry_count = 1;
-  last_selected_index = 0;
-  selected_index = 0;
-  ui_update_selected_entry();
+  /* Only the real Current App entry may remain accessible while FAT is unmounted. */
+  entry_count = (entry_count > 0 && entries[0].type == ENTRY_IS_LAST_APP) ? 1 : 0;
+  selected_index = last_selected_index = 0;
+  help_open = false;
+  ui_refresh();
 }
 
 // Draw the directory list
 static void ui_draw_directory_list(void)
 {
-  if (entry_count <= 0) return;
+  if (entry_count <= 0) selected_index = 0;
   page_index = (selected_index / ITEMS_PER_PAGE) * ITEMS_PER_PAGE;
-
-  int y_start = UI_Y + HEADER_TITLE_HEIGHT + PATH_HEADER_HEIGHT;
-
-  if (page_index != last_page_index)
-  {
-    draw_rect_spi(UI_X, y_start, UI_X + UI_WIDTH - 1, UI_Y + UI_HEIGHT - STATUS_BAR_HEIGHT - 1,
-                  COLOR_BG);
-    last_page_index = page_index;
-    update_required = 1;
-  }
-  last_scrolling = time_us_64() / 1000;
-  if (update_required)
-  {
-    for (int i = page_index; i < page_index + ITEMS_PER_PAGE; i++)
-    {
-      if (i >= entry_count) break;
-      // Draw the entry using the helper function
+  bool redraw = update_required || page_index != last_page_index || entry_count <= 0;
+  if (redraw) {
+    draw_filled_rect(0, LIST_Y, UI_WIDTH, ITEMS_PER_PAGE * FONT_HEIGHT, COLOR_BG);
+    if (entry_count <= 0) ui_draw_empty_tip();
+    else for (int i = page_index; i < page_index + ITEMS_PER_PAGE && i < entry_count; ++i)
       ui_draw_directory_entry(i);
-    }
+    last_page_index = page_index;
+    last_selected_index = selected_index;
+  } else if (entry_count > 0) {
+    ui_update_selected_entry();
   }
-  ui_update_selected_entry();
   update_required = 0;
+  text_directory_ui_update_path();
+  ui_draw_status_bar();
 }
 
 // Draw the status bar
 static void ui_draw_status_bar(void)
 {
-  int y = UI_Y + UI_HEIGHT - STATUS_BAR_HEIGHT;
-  draw_rect_spi(UI_X, y, UI_X + UI_WIDTH - 1, UI_Y + UI_HEIGHT - 1, COLOR_BG);
-  draw_line_spi(UI_X, y, UI_X + UI_WIDTH - 1, y, COLOR_FG);
-  char truncated_message[UI_WIDTH / 8];
-  strlcpy(truncated_message, status_message, sizeof(truncated_message));
-  draw_text(UI_X + 2, y + 2, truncated_message, COLOR_FG, COLOR_BG);
+  if (help_open) return;
+  draw_rule(264);
+  draw_filled_rect(0, META_Y, UI_WIDTH, 3 * FONT_HEIGHT, COLOR_BG);
+  char line[TEXT_COLS + 1];
+  char translated[256];
+  const char *hint = tr("Select an entry", "Seleccionar una entrada");
+  if (entry_count > 0 && selected_index >= 0 && selected_index < entry_count) {
+    const dir_entry_t *entry = &entries[selected_index];
+    const char *type = "UF2 FILE";
+    int color = COLOR_META;
+    if (entry->type == ENTRY_IS_DIR) {
+      type = tr("> DIRECTORY", "> CARPETA");
+      color = COLOR_DIR;
+      hint = tr("Enter to browse directory", "Enter para explorar carpeta");
+    } else if (entry->type == ENTRY_IS_LAST_APP) {
+      type = tr("* CURRENT APPLICATION", "* Aplicaci\242n actual");
+      color = COLOR_CURRENT;
+      hint = tr("Enter to start current app", "Enter para iniciar aplicaci\242n");
+    } else {
+      type = tr("UF2 FILE", "ARCHIVO UF2");
+      hint = tr("Enter to load selected file", "Enter para cargar archivo");
+    }
+    draw_text(TEXT_X, META_Y, type, color, COLOR_BG);
+    char size[20];
+    format_file_size(entry->file_size, entry->type, size, sizeof(size));
+    int n = (int)strlen(size);
+    if (n > 0 && n <= FILE_SIZE_COLS)
+      draw_field(UI_WIDTH - 1 - n * UI_TEXT_WIDTH, META_Y, size, n, COLOR_META, COLOR_BG);
+    get_scrolling_text(entry->name, line, sizeof(line), TEXT_COLS);
+    draw_text(TEXT_X, META_Y + FONT_HEIGHT, line, COLOR_FG, COLOR_BG);
+  } else {
+    hint = tr("Backspace to return", "Backspace para volver");
+  }
+  const char *status = status_message[0] ? localized_status(status_message, translated, sizeof(translated)) : hint;
+  fit_text(status, line, sizeof(line), TEXT_COLS);
+  draw_text(TEXT_X, META_Y + 2 * FONT_HEIGHT, line, COLOR_META, COLOR_BG);
+  draw_rule(305);
+  draw_footer();
 }
 
 void text_directory_ui_update_title()
 {
-  // Battery icon
-  char buf[8];
+  if (help_open) return;
   int pcnt = keypad_get_battery();
   if (pcnt < 0) return;
-  int level = pcnt * 13 / 100;
-  int pad = 0;
-  sprintf(buf, "%d%%", pcnt);
-  int y = UI_Y;
-  if (pcnt < 10)
-  {
-    pad = 8;
-  }
-  else if (pcnt >= 10 && pcnt < 100)
-  {
-    pad = 0;
-  }
-  else if (pcnt == 100)
-  {
-    pad = -8;
-  }
-
-  draw_rect_spi(UI_X + UI_WIDTH - 16 - 20 - 5 - 8, y, UI_X + UI_WIDTH, y + HEADER_TITLE_HEIGHT,
-                COLOR_BG);
-  draw_text(UI_X + UI_WIDTH - 16 - 20 - 5 + pad, y + 2, buf, COLOR_FG, COLOR_BG);
-  draw_battery_icon(UI_X + UI_WIDTH - 16, y + 4, level);
-}
-
-static void ui_set_default_status()
-{
-  if (entry_count == 0)
-  {
-    text_directory_ui_set_status("Backspace to return.");
-    ui_draw_empty_tip();
-  }
-  else
-  {
-    if (sd_insert_state)
-    {
-      text_directory_ui_set_status("Up/Down to select, Enter to load.");
-      // ui_draw_status_bar();
-    }
-  }
+  if (pcnt > 100) pcnt = 100;
+  char buf[8];
+  snprintf(buf, sizeof(buf), "%d%%", pcnt);
+  draw_filled_rect(265, TITLE_Y, 55, FONT_HEIGHT, COLOR_BG);
+  draw_field(299 - (int)strlen(buf) * UI_TEXT_WIDTH, TITLE_Y, buf, 4, COLOR_META, COLOR_BG);
+  draw_battery_icon(302, 3, pcnt * 13 / 100);
 }
 
 // Refresh the entire UI
 static void ui_refresh(void)
 {
+  draw_filled_rect(0, 0, UI_WIDTH, UI_HEIGHT, COLOR_BG);
+  update_required = 1;
+  last_page_index = -1;
+  last_scrolling = (uint32_t)(time_us_64() / 1000);
   ui_draw_title();
-  text_directory_ui_update_path();
   ui_draw_directory_list();
   text_directory_ui_update_title();
-  ui_set_default_status();
+}
+
+static void ui_draw_help(void)
+{
+  draw_filled_rect(0, 0, UI_WIDTH, UI_HEIGHT, COLOR_BG);
+  draw_text(TEXT_X, TITLE_Y, tr("PicoLoader - Help", "PicoLoader - Ayuda"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, PATH_Y, tr("Keyboard", "Teclado"), COLOR_PATH, COLOR_BG);
+  draw_rule(27);
+  draw_text(TEXT_X, 42, tr("Up / Down   Select entry", "Arr / Abj   Seleccionar entrada"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 55, tr("Enter       Open / Load", "Enter       Abrir / Cargar"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 68, tr("Backspace   Parent directory", "Backspace   Carpeta anterior"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 81, tr("F1          Close help", "F1          Cerrar ayuda"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 94, tr("F2          Change language", "F2          Cambiar idioma"), COLOR_FG, COLOR_BG);
+  draw_rule(117);
+  draw_text(TEXT_X, 130, tr("> Directory", "> Carpeta"), COLOR_DIR, COLOR_BG);
+  draw_text(TEXT_X, 143, tr("* Current application", "* Aplicaci\242n actual"), COLOR_CURRENT, COLOR_BG);
+  draw_text(TEXT_X, 169, tr("Language: English", "Idioma: Espa\244ol"), COLOR_PATH, COLOR_BG);
+  draw_text(TEXT_X, 182, tr("F2 toggles EN/ES for this session", "F2 alterna EN/ES en esta sesi\242n"), COLOR_META, COLOR_BG);
+  draw_rule(305);
+  draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
+  draw_text(TEXT_X, FOOTER_Y, tr("F1-BACK   F2-LANGUAGE", "F1-VOLVER   F2-IDIOMA"), COLOR_PATH, COLOR_FOOTER);
 }
 
 void move_selection(int dir)
 {
   if (entry_count <= 0) return;
-
   last_selected_index = selected_index;
-
   selected_index = (selected_index + dir) % entry_count;
-  if (selected_index < 0)
-  {
-    selected_index += entry_count;
-  }
-
+  if (selected_index < 0) selected_index += entry_count;
+  status_message[0] = '\0';
+  last_scrolling = (uint32_t)(time_us_64() / 1000);
   ui_draw_directory_list();
 }
 
 void enter_dir(void)
 {
   char new_path[512];
-  snprintf(new_path, sizeof(new_path), "%s/%s", current_path, entries[selected_index].name);
+  int n = snprintf(new_path, sizeof(new_path), "%s/%s", current_path, entries[selected_index].name);
+  if (n < 0 || n >= (int)sizeof(new_path)) {
+    text_directory_ui_set_status("ERR: Path too long");
+    return;
+  }
   strlcpy(current_path, new_path, sizeof(current_path));
   load_directory(current_path);
-  text_directory_ui_update_path();
-  ui_draw_directory_list();
+  status_message[0] = '\0';
+  ui_refresh();
 }
 
 void leave_dir(void)
 {
-  if (strcmp(current_path, FW_PATH) != 0)
-  {
+  if (strcmp(current_path, FW_PATH) != 0) {
     char *last_slash = strrchr(current_path, '/');
     if (last_slash) *last_slash = '\0';
     if (current_path[0] == '\0') strlcpy(current_path, FW_PATH, sizeof(current_path));
     load_directory(current_path);
-    text_directory_ui_update_path();
-    ui_draw_directory_list();
+    status_message[0] = '\0';
+    ui_refresh();
   }
 }
 
@@ -545,6 +603,22 @@ void process_key_event()
   int key = keypad_get_key();
   if (key <= 0)
   {
+    return;
+  }
+
+  if (help_open) {
+    if (key == KEY_F2) {
+      spanish = !spanish;
+      ui_draw_help();
+    } else if (key == KEY_F1 || key == KEY_BACKSPACE) {
+      help_open = false;
+      ui_refresh();
+    }
+    return;
+  }
+  if (key == KEY_F1) {
+    help_open = true;
+    ui_draw_help();
     return;
   }
 
@@ -578,9 +652,11 @@ void process_key_event()
             if (final_callback)
             {
               char final_selected[512];
-              snprintf(final_selected, sizeof(final_selected), "%s/%s", current_path,
-                       entries[selected_index].name);
-              final_callback(final_selected);
+              int n = snprintf(final_selected, sizeof(final_selected), "%s/%s", current_path,
+                               entries[selected_index].name);
+              if (n < 0 || n >= (int)sizeof(final_selected))
+                text_directory_ui_set_status("ERR: Path too long");
+              else final_callback(final_selected);
             }
         }
       }
@@ -602,12 +678,12 @@ void text_directory_ui_set_final_callback(final_selection_callback_t callback)
 // Public API: Initialize the UI
 void text_directory_ui_init(void)
 {
-  update_required = 1;
-  draw_filled_rect(UI_X, UI_Y, UI_WIDTH, UI_HEIGHT, COLOR_BG);
+  spanish = false;
+  help_open = false;
+  status_message[0] = '\0';
   strlcpy(current_path, FW_PATH, sizeof(current_path));
   load_directory(current_path);
   ui_refresh();
-  last_scrolling = time_us_64() / 1000;
 }
 
 // Public API: Set a status message
@@ -655,8 +731,8 @@ void ui_sd_remount()
 
   // Refresh the directory listing
   load_directory(current_path);
-  update_required = 1;
-
+  help_open = false;
+  status_message[0] = '\0';
   ui_refresh();
 }
 
@@ -664,10 +740,8 @@ void ui_sd_removed()
 {
   fs_deinit();
 
-  text_directory_ui_set_status("SD card removed.");
-
-  text_directory_ui_update_path();
   ui_clear_directory_list();
+  text_directory_ui_set_status("SD card removed.");
 
   // Wait until the SD card is reinserted
   while (!sd_card_inserted())
@@ -686,10 +760,8 @@ void ui_usb_mount()
 {
   fs_deinit();
 
-  text_directory_ui_set_status("USB is connected");
-
-  //text_directory_ui_update_path();
   ui_clear_directory_list();
+  text_directory_ui_set_status("USB is connected");
 
   // Run mass storage until usb is disconnected
   while (usb_msc_is_mounted())

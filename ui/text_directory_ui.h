@@ -8,9 +8,9 @@
 
 #include <stdbool.h>
 
-#define ITEMS_PER_PAGE 16
-#define FONT_HEIGHT 12
-#define ENTRY_PADDING 2
+#define ITEMS_PER_PAGE 18
+#define FONT_HEIGHT 13
+#define ENTRY_PADDING 0
 #define BAT_UPDATE_MS 60000
 #define SCROLL_UPDATE_MS 500
 // Callback type: invoked when the user makes a final selection. The selected path is passed as an argument.
