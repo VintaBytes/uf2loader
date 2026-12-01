@@ -215,6 +215,14 @@ static const char *localized_status(const char *msg, char *out, size_t capacity)
   };
   for (size_t i = 0; i < sizeof(pairs) / sizeof(pairs[0]); ++i)
     if (!strcmp(msg, pairs[i].en)) return pairs[i].es;
+  if (!strncmp(msg, "ERR: UF2 target: ", 17)) {
+    snprintf(out, capacity, "ERR: UF2 para: %s", msg + 17);
+    return out;
+  }
+  if (!strncmp(msg, "ERR: UF2 rejected (", 19)) {
+    snprintf(out, capacity, "ERR: UF2 rechazado (%s", msg + 19);
+    return out;
+  }
   if (!strncmp(msg, "Loading ", 8)) {
     snprintf(out, capacity, "Cargando %s", msg + 8);
     return out;
