@@ -30,6 +30,7 @@
 #include "key_event.h"
 #include "text_directory_ui.h"
 #include "ui_text.h"
+#include "uf2.h"
 #include "debug.h"
 
 #include "ff.h"
@@ -62,6 +63,8 @@
 #define COLOR_PATH RGB(99, 223, 239)
 #define COLOR_DIR RGB(222, 170, 66)
 #define COLOR_CURRENT RGB(82, 219, 132)
+#define COLOR_WARNING RGB(239, 208, 77)
+#define COLOR_BLOCKED RGB(255, 85, 85)
 #define COLOR_RULE RGB(64, 80, 92)
 #define COLOR_FOOTER RGB(20, 35, 49)
 
@@ -86,8 +89,8 @@ typedef struct
   char name[256];
   int type;
   off_t file_size;  // Size of the file in bytes
-  uint16_t x;
-  uint16_t y;
+  uint8_t inspection;
+  uint8_t reserved[3];
 } dir_entry_t;
 
 // Symbol, name and size are independent fields.
@@ -346,9 +349,17 @@ static void load_directory(const char *path)
     // Determine if the entry is a directory and get file size
     entries[entry_count].type = is_dir ? ENTRY_IS_DIR : ENTRY_IS_FILE;
     entries[entry_count].file_size = is_dir ? 0 : fno.fsize;
+    entries[entry_count].inspection = UF2_INSPECT_UNKNOWN;
     entry_count++;
   }
   f_closedir(&dir);
+  static char inspect_path[512];
+  for (int i = 0; i < entry_count; ++i) {
+    if (entries[i].type != ENTRY_IS_FILE) continue;
+    int n = snprintf(inspect_path, sizeof(inspect_path), "%s/%s", path, entries[i].name);
+    if (n >= 0 && n < (int)sizeof(inspect_path))
+      entries[i].inspection = uf2_inspect_header(inspect_path);
+  }
   selected_index = 0;
 }
 
@@ -414,6 +425,14 @@ static void ui_draw_directory_entry(int entry_idx)
   } else if (entry->type == ENTRY_IS_LAST_APP) {
     symbol = "*";
     symbol_color = COLOR_CURRENT;
+  } else {
+    switch (entry->inspection) {
+      case UF2_INSPECT_MATCH: break;
+      case UF2_INSPECT_WARNING: symbol = "!"; symbol_color = COLOR_WARNING; break;
+      case UF2_INSPECT_BLOCKED: symbol = "X"; symbol_color = COLOR_BLOCKED; break;
+      case UF2_INSPECT_RAM: symbol = "R"; symbol_color = COLOR_PATH; break;
+      default: symbol = "?"; symbol_color = COLOR_PATH; break;
+    }
   }
 
   draw_filled_rect(0, y, FILE_NAME_X - 1, FONT_HEIGHT, COLOR_BG);
@@ -511,7 +530,14 @@ static void ui_draw_status_bar(void)
       hint = tr("Enter to start current app", "Enter para iniciar aplicaci\242n");
     } else {
       type = tr("UF2 FILE", "ARCHIVO UF2");
-      hint = tr("Enter to load selected file", "Enter para cargar archivo");
+      switch (entry->inspection) {
+        case UF2_INSPECT_MATCH: hint = tr("Family matches; Enter to validate/load", "Familia compatible; Enter valida/carga"); break;
+        case UF2_INSPECT_WARNING: hint = tr("! Unusual flash start; Enter to check", "! Inicio flash inusual; Enter verifica"); color = COLOR_WARNING; break;
+        case UF2_INSPECT_BLOCKED: hint = tr("X Invalid or incompatible header", "X Cabecera inv\240lida o incompatible"); color = COLOR_BLOCKED; break;
+        case UF2_INSPECT_RAM: hint = tr("R RAM target; full check pending", "R Destino RAM; falta validaci\242n total"); color = COLOR_PATH; break;
+        default: hint = tr("? Target unknown; Enter to check", "? Destino desconocido; Enter verifica"); color = COLOR_PATH; break;
+      }
+      if (entry->inspection == UF2_INSPECT_BLOCKED) type = tr("X UF2 HEADER REJECTED", "X CABECERA UF2 RECHAZADA");
     }
     draw_text(TEXT_X, META_Y, type, color, COLOR_BG);
     char size[20];
@@ -571,8 +597,14 @@ static void ui_draw_help(void)
   draw_rule(117);
   draw_text(TEXT_X, 130, tr("> Directory", "> Carpeta"), COLOR_DIR, COLOR_BG);
   draw_text(TEXT_X, 143, tr("* Current application", "* Aplicaci\242n actual"), COLOR_CURRENT, COLOR_BG);
-  draw_text(TEXT_X, 169, tr("Language: English", "Idioma: Espa\244ol"), COLOR_PATH, COLOR_BG);
-  draw_text(TEXT_X, 182, tr("F2 toggles EN/ES for this session", "F2 alterna EN/ES en esta sesi\242n"), COLOR_META, COLOR_BG);
+  draw_text(TEXT_X, 156, tr("(blank) Matching family", "(vac\241o) Familia compatible"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 169, tr("! Unusual flash start", "! Inicio flash inusual"), COLOR_WARNING, COLOR_BG);
+  draw_text(TEXT_X, 182, tr("X Invalid or incompatible header", "X Cabecera inv\240lida o incompatible"), COLOR_BLOCKED, COLOR_BG);
+  draw_text(TEXT_X, 195, tr("? Unknown target / read error", "? Destino desconocido / error de lectura"), COLOR_PATH, COLOR_BG);
+  draw_text(TEXT_X, 208, tr("R RAM target (not fully checked)", "R Destino RAM (sin validaci\242n total)"), COLOR_PATH, COLOR_BG);
+  draw_text(TEXT_X, 234, tr("Header check does not guarantee boot.", "La cabecera no garantiza el arranque."), COLOR_META, COLOR_BG);
+  draw_text(TEXT_X, 260, tr("Language: English", "Idioma: Espa\244ol"), COLOR_PATH, COLOR_BG);
+  draw_text(TEXT_X, 273, tr("F2 toggles EN/ES for this session", "F2 alterna EN/ES en esta sesi\242n"), COLOR_META, COLOR_BG);
   draw_rule(305);
   draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
   draw_shortcut(TEXT_X, " F1 ", tr("-BACK", "-VOLVER"));
