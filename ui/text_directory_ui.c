@@ -198,6 +198,7 @@ static const char *localized_status(const char *msg, char *out, size_t capacity)
   if (!spanish) return msg;
   static const struct { const char *en, *es; } pairs[] = {
     {"Loading app...", "Cargando aplicaci\242n..."},
+    {"Checking UF2...", "Comprobando UF2..."},
     {"Launching...", "Iniciando..."},
     {"ERR: Not for this device", "ERR: No es para este equipo"},
     {"ERR: Bad UF2 file", "ERR: Archivo UF2 inv\240lido"},
@@ -525,7 +526,8 @@ static void ui_draw_status_bar(void)
   }
   const char *status = status_message[0] ? localized_status(status_message, translated, sizeof(translated)) : hint;
   fit_text(status, line, sizeof(line), TEXT_COLS);
-  draw_text(TEXT_X, META_Y + 2 * FONT_HEIGHT, line, COLOR_META, COLOR_BG);
+  int status_color = !strncmp(status_message, "ERR:", 4) ? RGB(255, 85, 85) : COLOR_META;
+  draw_text(TEXT_X, META_Y + 2 * FONT_HEIGHT, line, status_color, COLOR_BG);
   draw_rule(305);
   draw_footer();
 }
