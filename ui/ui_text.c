@@ -31,7 +31,8 @@ void ui_text_draw(int x, int y, const char *text, int max_cols, int fg, int bg)
         size_t pos = 0;
         for (int col = 0; col < count; ++col) {
             uint8_t ch = (uint8_t)text[col];
-            if (ch < 32 || ch == 127) ch = '?';
+            /* CP437 up/down arrows are used by the footer. */
+            if ((ch < 32 && ch != 0x18 && ch != 0x19) || ch == 127) ch = '?';
             uint8_t bits = pico_font6x13_cp437[ch][gy];
             for (int gx = 0; gx < UI_TEXT_WIDTH; ++gx) {
                 const uint8_t *rgb = colors[!!(bits & (0x80u >> gx))];
