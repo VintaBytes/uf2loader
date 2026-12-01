@@ -114,9 +114,20 @@ void load_firmware_by_path(const char *path)
       reboot();
       break;
     case UF2_WRONG_PLATFORM:
-      text_directory_ui_set_status("ERR: Not for this device");
+    {
+      char diagnostic[64];
+      const char *family = uf2_rejected_family_name();
+      uint32_t id = uf2_rejected_family_id();
+      if (family)
+        snprintf(diagnostic, sizeof(diagnostic), "ERR: UF2 target: %s", family);
+      else if (id)
+        snprintf(diagnostic, sizeof(diagnostic), "ERR: UF2 rejected (0x%08lX)", (unsigned long)id);
+      else
+        snprintf(diagnostic, sizeof(diagnostic), "ERR: Not for this device");
+      text_directory_ui_set_status(diagnostic);
       DEBUG_PRINT("wrong platform\n");
       break;
+    }
     case UF2_BAD:
       text_directory_ui_set_status("ERR: Bad UF2 file");
       DEBUG_PRINT("bad uf2\n");
