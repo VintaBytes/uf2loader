@@ -99,9 +99,11 @@ typedef struct
 
 // Symbol, name and size are independent fields.
 #define FILE_NAME_X 13
-#define FILE_NAME_VISIBLE_CHARS 40
+#define FILE_NAME_VISIBLE_CHARS 38
 #define FILE_SIZE_X 253
 #define FILE_SIZE_COLS 11
+#define LIST_RIGHT 313
+#define SCROLL_X 316
 #define SCROLL_DELAY_MS 300
 
 #if PICO_RP2040
@@ -511,7 +513,7 @@ static void ui_draw_directory_entry(int entry_idx)
   }
 
   draw_filled_rect(0, y, FILE_NAME_X - 1, FONT_HEIGHT, COLOR_BG);
-  draw_filled_rect(FILE_NAME_X - 1, y, UI_WIDTH - FILE_NAME_X + 1, FONT_HEIGHT, bg);
+  draw_filled_rect(FILE_NAME_X - 1, y, LIST_RIGHT - FILE_NAME_X + 1, FONT_HEIGHT, bg);
   draw_field(TEXT_X, y, symbol, 1, symbol_color, COLOR_BG);
   char name[FILE_NAME_VISIBLE_CHARS + 1];
   if (selected) get_scrolling_text(entry->name, name, sizeof(name), FILE_NAME_VISIBLE_CHARS);
@@ -522,7 +524,7 @@ static void ui_draw_directory_entry(int entry_idx)
   format_file_size(entry->file_size, entry->type, size, sizeof(size));
   size_t len = strlen(size);
   if (len > FILE_SIZE_COLS) len = FILE_SIZE_COLS;
-  draw_field(UI_WIDTH - 1 - (int)len * UI_TEXT_WIDTH, y, size, (int)len,
+  draw_field(LIST_RIGHT - (int)len * UI_TEXT_WIDTH, y, size, (int)len,
              selected ? COLOR_FG : COLOR_META, bg);
 }
 
@@ -578,6 +580,15 @@ static void ui_draw_directory_list(void)
   } else if (entry_count > 0) {
     ui_update_selected_entry();
   }
+  if (entry_count > ITEMS_PER_PAGE) {
+    const int height = ITEMS_PER_PAGE * FONT_HEIGHT;
+    int thumb = height * ITEMS_PER_PAGE / entry_count;
+    if (thumb < 8) thumb = 8;
+    int max_page = (entry_count - 1) / ITEMS_PER_PAGE;
+    int offset = (height - thumb) * (page_index / ITEMS_PER_PAGE) / max_page;
+    draw_filled_rect(SCROLL_X, LIST_Y, 3, height, COLOR_RULE);
+    draw_filled_rect(SCROLL_X, LIST_Y + offset, 3, thumb, COLOR_PATH);
+  }
   update_required = 0;
   text_directory_ui_update_path();
   ui_draw_status_bar();
@@ -609,11 +620,11 @@ static void ui_draw_status_bar(void)
       switch (entry->inspection) {
         case UF2_INSPECT_MATCH: hint = tr("Family matches; Enter to validate/load", "Familia compatible; Enter valida/carga"); break;
         case UF2_INSPECT_WARNING: hint = tr("! Unusual flash start; Enter to check", "! Inicio flash inusual; Enter verifica"); color = COLOR_WARNING; break;
-        case UF2_INSPECT_BLOCKED: hint = tr("X Invalid or incompatible header", "X Cabecera inv\240lida o incompatible"); color = COLOR_BLOCKED; break;
+        case UF2_INSPECT_BLOCKED: hint = tr("X Invalid or incompatible UF2", "X UF2 inv\240lido o incompatible"); color = COLOR_BLOCKED; break;
         case UF2_INSPECT_RAM: hint = tr("R RAM target; full check pending", "R Destino RAM; falta validaci\242n total"); color = COLOR_PATH; break;
         default: hint = tr("? Target unknown; Enter to check", "? Destino desconocido; Enter verifica"); color = COLOR_PATH; break;
       }
-      if (entry->inspection == UF2_INSPECT_BLOCKED) type = tr("X UF2 HEADER REJECTED", "X CABECERA UF2 RECHAZADA");
+      if (entry->inspection == UF2_INSPECT_BLOCKED) type = tr("X UF2 REJECTED", "X UF2 RECHAZADO");
     }
     draw_text(TEXT_X, META_Y, type, color, COLOR_BG);
     char size[20];
@@ -677,7 +688,7 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, 143, tr("* Current application", "* Aplicaci\242n actual"), COLOR_CURRENT, COLOR_BG);
   draw_text(TEXT_X, 156, tr("(blank) Matching family", "(vac\241o) Familia compatible"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 169, tr("! Unusual flash start", "! Inicio flash inusual"), COLOR_WARNING, COLOR_BG);
-  draw_text(TEXT_X, 182, tr("X Invalid or incompatible header", "X Cabecera inv\240lida o incompatible"), COLOR_BLOCKED, COLOR_BG);
+  draw_text(TEXT_X, 182, tr("X Invalid or incompatible UF2", "X UF2 inv\240lido o incompatible"), COLOR_BLOCKED, COLOR_BG);
   draw_text(TEXT_X, 195, tr("? Unknown target / read error", "? Destino desconocido / error de lectura"), COLOR_PATH, COLOR_BG);
   draw_text(TEXT_X, 208, tr("R RAM target (not fully checked)", "R Destino RAM (sin validaci\242n total)"), COLOR_PATH, COLOR_BG);
   draw_text(TEXT_X, 234, tr("Header check does not guarantee boot.", "La cabecera no garantiza el arranque."), COLOR_META, COLOR_BG);
@@ -949,6 +960,13 @@ void text_directory_ui_init(void)
 // Public API: Set a status message
 void text_directory_ui_set_status(const char *msg)
 {
+  if (entry_count > 0 && selected_index >= 0 && selected_index < entry_count &&
+      entries[selected_index].type == ENTRY_IS_FILE &&
+      (!strcmp(msg, "ERR: Bad UF2 file") || !strcmp(msg, "ERR: Not for this device") ||
+       !strncmp(msg, "ERR: UF2 target: ", 17) || !strncmp(msg, "ERR: UF2 rejected (", 19))) {
+    entries[selected_index].inspection = UF2_INSPECT_BLOCKED;
+    if (!help_open && !delete_open) ui_draw_directory_entry(selected_index);
+  }
   if (strcmp(status_message, msg) == 0)
   {
     return;
