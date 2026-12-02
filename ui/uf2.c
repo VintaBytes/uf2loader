@@ -12,6 +12,7 @@
 #include "boot/uf2.h"
 #include "hardware/flash.h"
 #include "pico/bootrom.h"
+#include "pico/binary_info.h"
 
 #include "debug.h"
 #include "proginfo.h"
@@ -206,6 +207,102 @@ done:
 enum uf2_inspection_e uf2_inspect_header(const char *filename)
 {
   return uf2_inspect_info(filename, NULL);
+}
+
+/* Translate image addresses into file offsets, never dereference image pointers.
+ * Only directly mapped contiguous SDK metadata is supported. */
+typedef struct {
+  FIL *fp;
+  uint32_t base, blocks, skip, cached, family, numbered;
+  bool tagged;
+} bi_file_t;
+
+static bool bi_file_read(bi_file_t *m, uint32_t addr, void *out, size_t len)
+{
+  if (addr < m->base) return false;
+  uint64_t offset = (uint64_t)addr - m->base;
+  if (offset + len > (uint64_t)m->blocks * FLASH_PAGE_SIZE) return false;
+  uint8_t *dest = out;
+  while (len) {
+    uint32_t index = (uint32_t)(offset / FLASH_PAGE_SIZE);
+    unsigned within = offset % FLASH_PAGE_SIZE;
+    struct uf2_block *b = &_block_buf;
+    if (index != m->cached) {
+      unsigned int n;
+      if (f_lseek(m->fp, (FSIZE_t)(index + m->skip) * sizeof(*b)) != FR_OK ||
+          f_read(m->fp, b, sizeof(*b), &n) != FR_OK || n != sizeof(*b) ||
+          b->magic_start0 != UF2_MAGIC_START0 || b->magic_start1 != UF2_MAGIC_START1 ||
+          b->magic_end != UF2_MAGIC_END || b->payload_size != FLASH_PAGE_SIZE ||
+          (b->flags & UF2_FLAG_NOT_MAIN_FLASH) ||
+          b->target_addr != (uint64_t)m->base + (uint64_t)index * FLASH_PAGE_SIZE ||
+          b->block_no != index + m->numbered || b->num_blocks != m->blocks + m->numbered ||
+          ((b->flags & UF2_FLAG_FAMILY_ID_PRESENT) != 0) != m->tagged ||
+          (m->tagged && b->file_size != m->family)) return false;
+      m->cached = index;
+    }
+    size_t n = FLASH_PAGE_SIZE - within;
+    if (n > len) n = len;
+    memcpy(dest, b->data + within, n);
+    dest += n; offset += n; len -= n;
+  }
+  return true;
+}
+
+static void bi_file_string(bi_file_t *m, uint32_t addr, char *out, size_t cap)
+{
+  for (size_t i = 0; i < cap - 1; ++i) {
+    unsigned char c;
+    if (addr > UINT32_MAX - i || !bi_file_read(m, addr + i, &c, 1)) {
+      out[0] = 0; return;
+    }
+    if (!c) { out[i] = 0; return; }
+    out[i] = c >= 32 && c < 127 ? (char)c : '?';
+  }
+  out[cap - 1] = 0;
+}
+
+void __attribute__((optimize("-O0"))) uf2_read_program_info(const char *filename, uf2_program_info_t *info)
+{
+  memset(info, 0, sizeof(*info));
+  uf2_header_info_t h;
+  enum uf2_inspection_e kind = uf2_inspect_info(filename, &h);
+  if ((kind != UF2_INSPECT_MATCH && kind != UF2_INSPECT_WARNING && kind != UF2_INSPECT_RAM) ||
+      !h.payload_bytes) return;
+  static FIL fp;
+  if (f_open(&fp, filename, FA_READ) != FR_OK) return;
+  bi_file_t m = { .fp = &fp, .base = h.address, .blocks = h.payload_bytes / FLASH_PAGE_SIZE,
+                  .cached = UINT32_MAX, .family = h.family_id, .tagged = h.has_family };
+  struct uf2_block *b = &_block_buf;
+  unsigned int n;
+  if (f_read(&fp,b,sizeof(*b),&n) != FR_OK || n != sizeof(*b)) goto done;
+#if PICO_RP2350
+  if ((b->flags & UF2_FLAG_FAMILY_ID_PRESENT) && b->file_size == ABSOLUTE_FAMILY_ID &&
+      b->target_addr == 0x10FFFF00 && b->block_no == 0) {
+    m.skip = 1; m.numbered = b->num_blocks != 2;
+  }
+#endif
+  if ((uint64_t)(m.blocks + m.skip) * sizeof(*b) != f_size(&fp)) goto done;
+  /* SDK descriptor occupies five 32-bit words; search first 1024 image bytes. */
+  uint32_t d[5];
+  for (uint32_t off = 0; off < 1024; off += 4) {
+    if (!bi_file_read(&m, m.base + off, d, sizeof(d))) break;
+    if (d[0] != BINARY_INFO_MARKER_START || d[4] != BINARY_INFO_MARKER_END) continue;
+    if (d[2] < d[1] || (d[1] & 3u) || (d[2] & 3u) || d[2] - d[1] > 4096u) continue;
+    for (uint32_t p = d[1]; p < d[2]; p += 4) {
+      uint32_t record, fields[3];
+      if (!bi_file_read(&m, p, &record, 4) || !bi_file_read(&m, record, fields, sizeof(fields))) continue;
+      if ((fields[0] & 0xffffu) != BINARY_INFO_TYPE_ID_AND_STRING ||
+          (fields[0] >> 16) != BINARY_INFO_TAG_RASPBERRY_PI) continue;
+      if (fields[1] == BINARY_INFO_ID_RP_PROGRAM_NAME && !info->name[0])
+        bi_file_string(&m, fields[2], info->name, sizeof(info->name));
+      if (fields[1] == BINARY_INFO_ID_RP_PROGRAM_VERSION_STRING && !info->version[0])
+        bi_file_string(&m, fields[2], info->version, sizeof(info->version));
+      if (info->name[0] && info->version[0]) break;
+    }
+    break;
+  }
+done:
+  f_close(&fp);
 }
 
 char* get_short_path(const char* path)
