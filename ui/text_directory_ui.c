@@ -118,6 +118,8 @@ static char status_message[256] = "";                     // Status message
 static final_selection_callback_t final_callback = NULL;  // Callback for file selection
 static bool spanish = false;
 static bool help_open = false;
+static bool delete_open = false;
+static char delete_path[512];
 static uint32_t last_scrolling = 0;                       // for text scrolling in selected entry
 // Forward declarations
 static void load_directory(const char *path);
@@ -187,9 +189,12 @@ static void draw_shortcut(int x, const char *key, const char *action)
 static void draw_footer(void)
 {
   draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
-  draw_shortcut(TEXT_X, " \030\031 ", tr(" Select", " Elegir"));
-  draw_shortcut(TEXT_X + 12 * UI_TEXT_WIDTH, " ENT ", tr(" Open", " Abrir"));
-  draw_shortcut(TEXT_X + 24 * UI_TEXT_WIDTH, " BS ", tr(" Back", " Volver"));
+  draw_shortcut(TEXT_X, " \030\031 ", "");
+  draw_shortcut(TEXT_X + 5 * UI_TEXT_WIDTH, " ENT ", tr(" Open", " Abrir"));
+  draw_shortcut(TEXT_X + 16 * UI_TEXT_WIDTH, " BS ", tr(" Back", " Atr\240s"));
+  if (entry_count > 0 && selected_index >= 0 && selected_index < entry_count &&
+      entries[selected_index].type == ENTRY_IS_FILE)
+    draw_shortcut(TEXT_X + 26 * UI_TEXT_WIDTH, " DEL ", tr(" Delete", " Borrar"));
   const char *action = tr("-HELP", "-AYUDA");
   draw_shortcut(UI_WIDTH - 1 - (4 + (int)strlen(action)) * UI_TEXT_WIDTH,
                 " F1 ", action);
@@ -202,6 +207,10 @@ static const char *localized_status(const char *msg, char *out, size_t capacity)
   static const struct { const char *en, *es; } pairs[] = {
     {"Loading app...", "Cargando aplicaci\242n..."},
     {"Checking UF2...", "Comprobando UF2..."},
+    {"File deleted", "Archivo eliminado"},
+    {"Deletion cancelled", "Eliminaci\242n cancelada"},
+    {"ERR: Cannot delete file", "ERR: No se pudo eliminar archivo"},
+    {"ERR: SD unavailable", "ERR: SD no disponible"},
     {"Launching...", "Iniciando..."},
     {"ERR: Not for this device", "ERR: No es para este equipo"},
     {"ERR: Bad UF2 file", "ERR: Archivo UF2 inv\240lido"},
@@ -467,7 +476,7 @@ static void ui_scroll_selected_entry()
 {
   static uint32_t last_scroll_update = 0;
   uint32_t now = (uint32_t)(time_us_64() / 1000);
-  if (help_open || entry_count <= 0 || selected_index < 0 || selected_index >= entry_count) return;
+  if (help_open || delete_open || entry_count <= 0 || selected_index < 0 || selected_index >= entry_count) return;
   if (now - last_scroll_update >= SCROLL_UPDATE_MS) {
     last_scroll_update = now;
     if (strlen(entries[selected_index].name) > FILE_NAME_VISIBLE_CHARS) {
@@ -483,6 +492,7 @@ static void ui_clear_directory_list(void)
   entry_count = (entry_count > 0 && entries[0].type == ENTRY_IS_LAST_APP) ? 1 : 0;
   selected_index = last_selected_index = 0;
   help_open = false;
+  delete_open = false;
   ui_refresh();
 }
 
@@ -510,7 +520,7 @@ static void ui_draw_directory_list(void)
 // Draw the status bar
 static void ui_draw_status_bar(void)
 {
-  if (help_open) return;
+  if (help_open || delete_open) return;
   draw_rule(263);
   draw_filled_rect(0, META_Y, UI_WIDTH, 3 * FONT_HEIGHT, COLOR_BG);
   char line[TEXT_COLS + 1];
@@ -560,7 +570,7 @@ static void ui_draw_status_bar(void)
 
 void text_directory_ui_update_title()
 {
-  if (help_open) return;
+  if (help_open || delete_open) return;
   int pcnt = keypad_get_battery();
   if (pcnt < 0) return;
   if (pcnt > 100) pcnt = 100;
@@ -594,7 +604,8 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, 68, tr("Backspace   Parent directory", "Backspace   Carpeta anterior"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 81, tr("F1          Close help", "F1          Cerrar ayuda"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 94, tr("F2          Change language", "F2          Cambiar idioma"), COLOR_FG, COLOR_BG);
-  draw_rule(117);
+  draw_text(TEXT_X, 107, tr("DEL         Delete UF2 file", "DEL         Eliminar archivo UF2"), COLOR_FG, COLOR_BG);
+  draw_rule(122);
   draw_text(TEXT_X, 130, tr("> Directory", "> Carpeta"), COLOR_DIR, COLOR_BG);
   draw_text(TEXT_X, 143, tr("* Current application", "* Aplicaci\242n actual"), COLOR_CURRENT, COLOR_BG);
   draw_text(TEXT_X, 156, tr("(blank) Matching family", "(vac\241o) Familia compatible"), COLOR_FG, COLOR_BG);
@@ -648,12 +659,88 @@ void leave_dir(void)
   }
 }
 
+/* Modal confirmation: keep the exact path stable until explicit confirmation. */
+static void begin_delete(void)
+{
+  if (entry_count <= 0 || selected_index < 0 || selected_index >= entry_count ||
+      entries[selected_index].type != ENTRY_IS_FILE) return;
+  if (!sd_card_inserted()) return;
+  const dir_entry_t *entry = &entries[selected_index];
+  if (!has_suffix(entry->name, ".uf2")) return;
+  int n = snprintf(delete_path, sizeof(delete_path), "%s/%s", current_path, entry->name);
+  if (n < 0 || n >= (int)sizeof(delete_path)) {
+    text_directory_ui_set_status("ERR: Path too long");
+    return;
+  }
+  delete_open = true;
+  draw_filled_rect(0, 0, UI_WIDTH, UI_HEIGHT, COLOR_BG);
+  draw_text(TEXT_X, 13, tr("DELETE UF2 FILE?", "\250ELIMINAR ARCHIVO UF2?"), COLOR_WARNING, COLOR_BG);
+  draw_rule(29);
+  char line[TEXT_COLS + 1];
+  size_t len = strlen(entry->name);
+  /* Display the entire filename, including its suffix, across up to five rows. */
+  for (size_t offset = 0; offset < len; offset += TEXT_COLS) {
+    size_t ncols = len - offset;
+    if (ncols > TEXT_COLS) ncols = TEXT_COLS;
+    memcpy(line, entry->name + offset, ncols);
+    line[ncols] = '\0';
+    draw_text(TEXT_X, 48 + (int)(offset / TEXT_COLS) * FONT_HEIGHT, line, COLOR_FG, COLOR_BG);
+  }
+  format_file_size(entry->file_size, entry->type, line, sizeof(line));
+  draw_text(TEXT_X, 126, line, COLOR_META, COLOR_BG);
+  draw_text(TEXT_X, 156, tr("Remove this file from the SD card?", "\250Eliminar este archivo de la SD?"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 182, tr("This cannot be undone.", "Esta acci\242n es irreversible."), COLOR_BLOCKED, COLOR_BG);
+  draw_text(TEXT_X, 208, tr("Enter does not confirm.", "Enter no confirma."), COLOR_META, COLOR_BG);
+  draw_rule(305);
+  draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
+  draw_shortcut(TEXT_X, tr(" Y ", " S "), tr(" Delete", " Eliminar"));
+  draw_shortcut(TEXT_X + 16 * UI_TEXT_WIDTH, " N ", tr(" Cancel", " Cancelar"));
+  draw_shortcut(TEXT_X + 32 * UI_TEXT_WIDTH, " ESC/BS ", "");
+}
+
+static void finish_delete(bool confirmed)
+{
+  int old_index = selected_index;
+  const char *message = "Deletion cancelled";
+  delete_open = false;
+  if (confirmed) {
+    if (!sd_card_inserted()) {
+      ui_clear_directory_list();
+      text_directory_ui_set_status("ERR: SD unavailable");
+      return;
+    }
+    /* Recheck the object on disk, not only the cached directory entry. */
+    static FILINFO info;
+    if (!has_suffix(delete_path, ".uf2") ||
+        f_stat(delete_path, &info) != FR_OK ||
+        (info.fattrib & (AM_DIR | AM_HID | AM_SYS | AM_RDO)) ||
+        f_unlink(delete_path) != FR_OK) {
+      message = "ERR: Cannot delete file";
+    } else {
+      message = "File deleted";
+    }
+    load_directory(current_path);
+    selected_index = entry_count > 0 ? (old_index < entry_count ? old_index : entry_count - 1) : 0;
+  }
+  strlcpy(status_message, message, sizeof(status_message));
+  ui_refresh();
+}
+
 // Handle key events for navigation and selection
 void process_key_event()
 {
   int key = keypad_get_key();
   if (key <= 0)
   {
+    return;
+  }
+
+  if (delete_open) {
+    if (key == 'n' || key == 'N' || key == KEY_BACKSPACE ||
+        key == KEY_ESCAPE || key == KEY_ESCAPE_ASCII)
+      finish_delete(false);
+    else if (spanish ? (key == 's' || key == 'S') : (key == 'y' || key == 'Y'))
+      finish_delete(true);
     return;
   }
 
@@ -712,6 +799,9 @@ void process_key_event()
         }
       }
       break;
+    case KEY_DELETE:
+      begin_delete();
+      break;
     case KEY_BACKSPACE:
       leave_dir();
       break;
@@ -731,6 +821,7 @@ void text_directory_ui_init(void)
 {
   spanish = false;
   help_open = false;
+  delete_open = false;
   status_message[0] = '\0';
   strlcpy(current_path, FW_PATH, sizeof(current_path));
   load_directory(current_path);
@@ -783,6 +874,7 @@ void ui_sd_remount()
   // Refresh the directory listing
   load_directory(current_path);
   help_open = false;
+  delete_open = false;
   status_message[0] = '\0';
   ui_refresh();
 }
