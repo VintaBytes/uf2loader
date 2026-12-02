@@ -7,6 +7,7 @@
 #define TEXT_DIRECTORY_UI_H
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #define ITEMS_PER_PAGE 18
 #define FONT_HEIGHT 13
@@ -29,6 +30,9 @@ void text_directory_ui_set_final_callback(final_selection_callback_t callback);
 
 // Public API: Set a status or error message to be displayed in the status bar (auto-clears after 3 seconds)
 void text_directory_ui_set_status(const char *msg);
+
+/* Display progress for the current synchronous load operation. */
+void text_directory_ui_progress(bool checking, uint32_t done, uint32_t total);
 
 void text_directory_ui_update_path();
 
