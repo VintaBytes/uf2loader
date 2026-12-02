@@ -95,6 +95,7 @@ typedef struct
   off_t file_size;  // Size of the file in bytes
   uint8_t inspection;
   uint8_t reserved[3];
+  uf2_header_info_t header;
 } dir_entry_t;
 
 // Symbol, name and size are independent fields.
@@ -126,6 +127,7 @@ static final_selection_callback_t final_callback = NULL;  // Callback for file s
 static bool spanish = false;
 static bool help_open = false;
 static bool delete_open = false;
+static bool info_open = false;
 static char delete_path[512];
 static uint32_t last_scrolling = 0;                       // for text scrolling in selected entry
 // Forward declarations
@@ -426,6 +428,7 @@ static void load_directory(const char *path)
     entries[entry_count].type = is_dir ? ENTRY_IS_DIR : ENTRY_IS_FILE;
     entries[entry_count].file_size = is_dir ? 0 : fno.fsize;
     entries[entry_count].inspection = UF2_INSPECT_UNKNOWN;
+    memset(&entries[entry_count].header, 0, sizeof(entries[entry_count].header));
     entry_count++;
   }
   f_closedir(&dir);
@@ -435,7 +438,7 @@ static void load_directory(const char *path)
     if (entries[i].type != ENTRY_IS_FILE) continue;
     int n = snprintf(inspect_path, sizeof(inspect_path), "%s/%s", path, entries[i].name);
     if (n >= 0 && n < (int)sizeof(inspect_path))
-      entries[i].inspection = uf2_inspect_header(inspect_path);
+      entries[i].inspection = uf2_inspect_info(inspect_path, &entries[i].header);
   }
   selected_index = 0;
 }
@@ -544,7 +547,7 @@ static void ui_scroll_selected_entry()
 {
   static uint32_t last_scroll_update = 0;
   uint32_t now = (uint32_t)(time_us_64() / 1000);
-  if (help_open || delete_open || entry_count <= 0 || selected_index < 0 || selected_index >= entry_count) return;
+  if (help_open || delete_open || info_open || entry_count <= 0 || selected_index < 0 || selected_index >= entry_count) return;
   if (now - last_scroll_update >= SCROLL_UPDATE_MS) {
     last_scroll_update = now;
     if (strlen(entries[selected_index].name) > FILE_NAME_VISIBLE_CHARS) {
@@ -561,6 +564,7 @@ static void ui_clear_directory_list(void)
   selected_index = last_selected_index = 0;
   help_open = false;
   delete_open = false;
+  info_open = false;
   ui_refresh();
 }
 
@@ -597,11 +601,12 @@ static void ui_draw_directory_list(void)
 // Draw the status bar
 static void ui_draw_status_bar(void)
 {
-  if (help_open || delete_open) return;
+  if (help_open || delete_open || info_open) return;
   draw_rule(263);
   draw_filled_rect(0, META_Y, UI_WIDTH, 3 * FONT_HEIGHT, COLOR_BG);
   char line[TEXT_COLS + 1];
   char translated[256];
+  char detail[44];
   const char *hint = tr("Select an entry", "Seleccionar una entrada");
   if (entry_count > 0 && selected_index >= 0 && selected_index < entry_count) {
     const dir_entry_t *entry = &entries[selected_index];
@@ -625,6 +630,15 @@ static void ui_draw_status_bar(void)
         default: hint = tr("? Target unknown; Enter to check", "? Destino desconocido; Enter verifica"); color = COLOR_PATH; break;
       }
       if (entry->inspection == UF2_INSPECT_BLOCKED) type = tr("X UF2 REJECTED", "X UF2 RECHAZADO");
+      else if (entry->header.has_family && (entry->inspection == UF2_INSPECT_MATCH ||
+               entry->inspection == UF2_INSPECT_WARNING || entry->inspection == UF2_INSPECT_RAM)) {
+        const char *family = uf2_family_name(entry->header.family_id);
+        if (family) {
+          snprintf(detail, sizeof(detail), "%s | %s", family,
+                   entry->inspection == UF2_INSPECT_RAM ? "RAM" : "FLASH");
+          type = detail;
+        }
+      }
     }
     draw_text(TEXT_X, META_Y, type, color, COLOR_BG);
     char size[20];
@@ -647,7 +661,7 @@ static void ui_draw_status_bar(void)
 
 void text_directory_ui_update_title()
 {
-  if (help_open || delete_open) return;
+  if (help_open || delete_open || info_open) return;
   int pcnt = keypad_get_battery();
   if (pcnt < 0) return;
   if (pcnt > 100) pcnt = 100;
@@ -691,6 +705,7 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, 182, tr("X Invalid or incompatible UF2", "X UF2 inv\240lido o incompatible"), COLOR_BLOCKED, COLOR_BG);
   draw_text(TEXT_X, 195, tr("? Unknown target / read error", "? Destino desconocido / error de lectura"), COLOR_PATH, COLOR_BG);
   draw_text(TEXT_X, 208, tr("R RAM target (not fully checked)", "R Destino RAM (sin validaci\242n total)"), COLOR_PATH, COLOR_BG);
+  draw_text(TEXT_X, 221, tr("F2: UF2 information (in directory)", "F2: Informaci\242n UF2 (en directorio)"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 234, tr("Header check does not guarantee boot.", "La cabecera no garantiza el arranque."), COLOR_META, COLOR_BG);
   draw_text(TEXT_X, 247, tr("Delete: Y/N; ESC/BS cancel", "Borrar: S/N; ESC/BS cancelan"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 260, tr("Language: English", "Idioma: Espa\244ol"), COLOR_PATH, COLOR_BG);
@@ -849,6 +864,52 @@ static void finish_delete(bool confirmed)
   ui_refresh();
 }
 
+/* Read-only information overlay; declared metadata is not a full validation. */
+static void show_file_info(void)
+{
+  if (entry_count <= 0 || selected_index < 0 || selected_index >= entry_count ||
+      entries[selected_index].type != ENTRY_IS_FILE) return;
+  const dir_entry_t *e = &entries[selected_index];
+  enum { COLS = 42, PAD = 6, GUTTER = 6 };
+  const int w = COLS * UI_TEXT_WIDTH + 2 * PAD;
+  const int x = (UI_WIDTH - w) / 2;
+  const int tx = x + PAD;
+  size_t len = strlen(e->name);
+  int rows = (len + COLS - 1) / COLS;
+  int h = 2 * PAD + (rows + 8) * FONT_HEIGHT + 4;
+  int y = (UI_HEIGHT - h) / 2, ty = y + PAD;
+  char line[COLS + 1];
+  info_open = true;
+  draw_filled_rect(x-GUTTER, y-GUTTER, w+2*GUTTER, h+2*GUTTER, COLOR_BG);
+  draw_filled_rect(x,y,w,h,COLOR_PATH);
+  draw_filled_rect(x+1,y+1,w-2,h-2,COLOR_BG);
+  draw_field(tx,ty,tr("UF2 INFORMATION","INFORMACI\340N UF2"),COLS,COLOR_PATH,COLOR_BG);
+  ty += FONT_HEIGHT + 4;
+  for (size_t p = 0; p < len; p += COLS) {
+    size_t n = len-p > COLS ? COLS : len-p;
+    memcpy(line,e->name+p,n); line[n]=0;
+    draw_field(tx,ty,line,COLS,COLOR_FG,COLOR_BG); ty+=FONT_HEIGHT;
+  }
+  const char *family = e->header.has_family ? uf2_family_name(e->header.family_id) : NULL;
+  if (family) snprintf(line,sizeof(line),"%s: %s",tr("Family","Familia"),family);
+  else if (e->header.has_family) snprintf(line,sizeof(line),"ID: 0x%08lX",(unsigned long)e->header.family_id);
+  else snprintf(line,sizeof(line),"%s",tr("Family: unknown","Familia: desconocida"));
+  draw_field(tx,ty,line,COLS,COLOR_FG,COLOR_BG); ty+=FONT_HEIGHT;
+  snprintf(line,sizeof(line),"%s: %lu B",tr("File","Archivo"),(unsigned long)e->file_size);
+  draw_field(tx,ty,line,COLS,COLOR_META,COLOR_BG); ty+=FONT_HEIGHT;
+  if (e->header.payload_bytes) snprintf(line,sizeof(line),"%s: %lu B",tr("Declared data","Datos declarados"),(unsigned long)e->header.payload_bytes);
+  else snprintf(line,sizeof(line),"%s",tr("Declared data: unknown","Datos declarados: desconocidos"));
+  draw_field(tx,ty,line,COLS,COLOR_META,COLOR_BG); ty+=FONT_HEIGHT;
+  if (e->header.payload_bytes) snprintf(line,sizeof(line),"%s: 0x%08lX",tr("Start address","Direcci\242n inicial"),(unsigned long)e->header.address);
+  else snprintf(line,sizeof(line),"%s",tr("Start address: unknown","Direcci\242n inicial: desconocida"));
+  draw_field(tx,ty,line,COLS,COLOR_META,COLOR_BG); ty+=FONT_HEIGHT;
+  draw_field(tx,ty,tr("Header data only; not proof of boot.","Solo cabecera; no garantiza arranque."),COLS,COLOR_WARNING,COLOR_BG); ty+=FONT_HEIGHT;
+  draw_field(tx,ty,e->inspection==UF2_INSPECT_BLOCKED?tr("X Rejected","X Rechazado"):tr("Full validation on load (flash).","Validaci\242n completa al cargar (flash)."),COLS,e->inspection==UF2_INSPECT_BLOCKED?COLOR_BLOCKED:COLOR_META,COLOR_BG); ty+=FONT_HEIGHT;
+  draw_filled_rect(tx,ty,COLS*UI_TEXT_WIDTH,FONT_HEIGHT,COLOR_FOOTER);
+  draw_field(tx,ty," F2/ESC/BS ",11,COLOR_FOOTER,COLOR_FG);
+  draw_field(tx+11*UI_TEXT_WIDTH,ty,tr(" Close"," Cerrar"),COLS-11,COLOR_FG,COLOR_FOOTER);
+}
+
 // Handle key events for navigation and selection
 void process_key_event()
 {
@@ -858,6 +919,13 @@ void process_key_event()
     return;
   }
 
+  if (info_open) {
+    if (key == KEY_F2 || key == KEY_ESCAPE || key == KEY_ESCAPE_ASCII || key == KEY_BACKSPACE) {
+      info_open = false;
+      ui_refresh();
+    }
+    return;
+  }
   if (delete_open) {
     if (key == 'n' || key == 'N' || key == KEY_BACKSPACE ||
         key == KEY_ESCAPE || key == KEY_ESCAPE_ASCII)
@@ -928,6 +996,9 @@ void process_key_event()
         }
       }
       break;
+    case KEY_F2:
+      show_file_info();
+      break;
     case KEY_DELETE:
       begin_delete();
       break;
@@ -951,6 +1022,7 @@ void text_directory_ui_init(void)
   spanish = false;
   help_open = false;
   delete_open = false;
+  info_open = false;
   status_message[0] = '\0';
   strlcpy(current_path, FW_PATH, sizeof(current_path));
   load_directory(current_path);
@@ -1011,6 +1083,7 @@ void ui_sd_remount()
   load_directory(current_path);
   help_open = false;
   delete_open = false;
+  info_open = false;
   status_message[0] = '\0';
   ui_refresh();
 }
