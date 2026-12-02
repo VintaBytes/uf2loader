@@ -213,7 +213,8 @@ char* get_short_path(const char* path)
   static char sfn_path[512];
 
   // walk the path and get the SFN version of each part
-  char str[strlen(path)+1];
+  static char str[512];
+  if (strlen(path) >= sizeof(str)) return NULL;
   char* token;
   char* rest = str;
 
@@ -232,8 +233,14 @@ char* get_short_path(const char* path)
       return NULL;
     }
 
-    strcat(sfn_path, "/");
-    strcat(sfn_path, fno.altname);
+    const char *component = fno.altname[0] ? fno.altname : fno.fname;
+    size_t used = strlen(sfn_path), needed = strlen(component);
+    if (!needed || needed > 12 || used + 1 + needed >= sizeof(sfn_path)) {
+      f_chdir("/");
+      return NULL;
+    }
+    sfn_path[used++] = '/';
+    memcpy(sfn_path + used, component, needed + 1);
   }
 
   f_chdir("/");
@@ -241,14 +248,14 @@ char* get_short_path(const char* path)
 }
 
 
-/* Read-only preflight for contiguous flash images supported by this loader.
- * Keep RAM dispatch in the existing loader until its format is validated separately.
- * Accept the two existing RP2350-E10 numbering conventions. */
+/* Read-only preflight for contiguous flash and supported RAM images.
+ * Accept both RP2350-E10 numbering conventions for flash images. */
 static enum uf2_result_e __attribute__((optimize("-O0"))) preflight_flash(FIL *fp)
 {
   struct uf2_block *b = &_block_buf;
   uint32_t count = 0, total = 0, first = 0, family = 0;
   bool dummy = false, legacy = false, tagged = false;
+  bool ram = false;
   unsigned int n;
   uint32_t read_blocks = 0;
   uint32_t file_blocks = (uint32_t)(f_size(fp) / sizeof(*b));
@@ -285,8 +292,16 @@ static enum uf2_result_e __attribute__((optimize("-O0"))) preflight_flash(FIL *f
 #if ENABLE_RAM_APPS
     if (!count && b->target_addr >= SRAM_BASE && b->target_addr < SRAM_END)
     {
-      /* Do not change existing RAM application semantics in this flash-only pass. */
-      return f_lseek(fp, 0) == FR_OK ? UF2_LOADED : UF2_UNKNOWN;
+      ram = true;
+      /* The resident loader chains from SRAM_BASE and does not accept legacy
+       * E10 numbering or RISC-V RAM images. Protect its actual linker region. */
+      if (legacy || b->target_addr != SRAM_BASE) return UF2_BAD;
+#if PICO_RP2350
+      if (block_tagged && b->file_size == RP2350_RISCV_FAMILY_ID) {
+        s.family_id = b->file_size;
+        return UF2_WRONG_PLATFORM;
+      }
+#endif
     }
 #endif
     if (!count)
@@ -296,15 +311,27 @@ static enum uf2_result_e __attribute__((optimize("-O0"))) preflight_flash(FIL *f
       family = b->file_size;
       if (legacy && b->num_blocks != total + 1) return UF2_BAD;
       total = b->num_blocks - (legacy ? 1u : 0u);
-      if (!total || first < XIP_BASE || first >= prog_area_end ||
-          first % FLASH_SECTOR_SIZE ||
-          total > (prog_area_end - first) / FLASH_PAGE_SIZE) return UF2_BAD;
+      if (ram) {
 #if PICO_RP2350
-      /* Match the existing erase rounding, including its extra sector. */
-      uint64_t erase_size = ((uint64_t)total * FLASH_PAGE_SIZE + 0x1FFFu) &
-                            ~(uint64_t)(FLASH_SECTOR_SIZE - 1u);
-      if (erase_size > prog_area_end - first) return UF2_BAD;
+        const uintptr_t resident_start = SRAM_BASE + 512u * 1024u - 8192u;
+#else
+        const uintptr_t resident_start = SRAM_BASE + 256u * 1024u - 4096u;
 #endif
+        uintptr_t limit = SRAM_END - 0x2000u;
+        if (limit > resident_start) limit = resident_start;
+        if (!total || first >= limit ||
+            total > (limit - first) / FLASH_PAGE_SIZE) return UF2_BAD;
+      } else {
+        if (!total || first < XIP_BASE || first >= prog_area_end ||
+            first % FLASH_SECTOR_SIZE ||
+            total > (prog_area_end - first) / FLASH_PAGE_SIZE) return UF2_BAD;
+#if PICO_RP2350
+        /* Match the existing erase rounding, including its extra sector. */
+        uint64_t erase_size = ((uint64_t)total * FLASH_PAGE_SIZE + 0x1FFFu) &
+                              ~(uint64_t)(FLASH_SECTOR_SIZE - 1u);
+        if (erase_size > prog_area_end - first) return UF2_BAD;
+#endif
+      }
     }
     if (count >= total || b->num_blocks != total + (legacy ? 1u : 0u) ||
         b->block_no != count + (legacy ? 1u : 0u) ||
