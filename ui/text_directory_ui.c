@@ -614,6 +614,7 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, 195, tr("? Unknown target / read error", "? Destino desconocido / error de lectura"), COLOR_PATH, COLOR_BG);
   draw_text(TEXT_X, 208, tr("R RAM target (not fully checked)", "R Destino RAM (sin validaci\242n total)"), COLOR_PATH, COLOR_BG);
   draw_text(TEXT_X, 234, tr("Header check does not guarantee boot.", "La cabecera no garantiza el arranque."), COLOR_META, COLOR_BG);
+  draw_text(TEXT_X, 247, tr("Delete: Y/N; ESC/BS cancel", "Borrar: S/N; ESC/BS cancelan"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 260, tr("Language: English", "Idioma: Espa\244ol"), COLOR_PATH, COLOR_BG);
   draw_text(TEXT_X, 273, tr("F2 toggles EN/ES for this session", "F2 alterna EN/ES en esta sesi\242n"), COLOR_META, COLOR_BG);
   draw_rule(305);
@@ -673,29 +674,51 @@ static void begin_delete(void)
     return;
   }
   delete_open = true;
-  draw_filled_rect(0, 0, UI_WIDTH, UI_HEIGHT, COLOR_BG);
-  draw_text(TEXT_X, 13, tr("DELETE UF2 FILE?", "\250ELIMINAR ARCHIVO UF2?"), COLOR_WARNING, COLOR_BG);
-  draw_rule(29);
-  char line[TEXT_COLS + 1];
-  size_t len = strlen(entry->name);
-  /* Display the entire filename, including its suffix, across up to five rows. */
-  for (size_t offset = 0; offset < len; offset += TEXT_COLS) {
+
+  /* Overlay only the dialog rectangle; redraw the list when it closes. */
+  enum { MODAL_COLS = 46, MODAL_PAD = 6 };
+  const int w = MODAL_COLS * UI_TEXT_WIDTH + 2 * MODAL_PAD;
+  const int x = (UI_WIDTH - w) / 2;
+  const int tx = x + MODAL_PAD;
+  const size_t len = strlen(entry->name);
+  const int rows = (int)((len + MODAL_COLS - 1) / MODAL_COLS);
+  const int h = 2 * MODAL_PAD + (rows + 5) * FONT_HEIGHT + 8;
+  const int y = (UI_HEIGHT - h) / 2;
+  int ty = y + MODAL_PAD;
+
+  draw_filled_rect(x, y, w, h, COLOR_WARNING);
+  draw_filled_rect(x + 1, y + 1, w - 2, h - 2, COLOR_BG);
+  draw_field(tx, ty, tr("DELETE UF2 FILE?", "\250ELIMINAR ARCHIVO UF2?"),
+             MODAL_COLS, COLOR_WARNING, COLOR_BG);
+  ty += FONT_HEIGHT + 4;
+  draw_rect_spi(tx, ty - 2, x + w - MODAL_PAD - 1, ty - 2, COLOR_RULE);
+
+  char line[MODAL_COLS + 1];
+  for (size_t offset = 0; offset < len; offset += MODAL_COLS) {
     size_t ncols = len - offset;
-    if (ncols > TEXT_COLS) ncols = TEXT_COLS;
+    if (ncols > MODAL_COLS) ncols = MODAL_COLS;
     memcpy(line, entry->name + offset, ncols);
     line[ncols] = '\0';
-    draw_text(TEXT_X, 48 + (int)(offset / TEXT_COLS) * FONT_HEIGHT, line, COLOR_FG, COLOR_BG);
+    draw_field(tx, ty, line, MODAL_COLS, COLOR_FG, COLOR_BG);
+    ty += FONT_HEIGHT;
   }
   format_file_size(entry->file_size, entry->type, line, sizeof(line));
-  draw_text(TEXT_X, 126, line, COLOR_META, COLOR_BG);
-  draw_text(TEXT_X, 156, tr("Remove this file from the SD card?", "\250Eliminar este archivo de la SD?"), COLOR_FG, COLOR_BG);
-  draw_text(TEXT_X, 182, tr("This cannot be undone.", "Esta acci\242n es irreversible."), COLOR_BLOCKED, COLOR_BG);
-  draw_text(TEXT_X, 208, tr("Enter does not confirm.", "Enter no confirma."), COLOR_META, COLOR_BG);
-  draw_rule(305);
-  draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
-  draw_shortcut(TEXT_X, tr(" Y ", " S "), tr(" Delete", " Eliminar"));
-  draw_shortcut(TEXT_X + 16 * UI_TEXT_WIDTH, " N ", tr(" Cancel", " Cancelar"));
-  draw_shortcut(TEXT_X + 32 * UI_TEXT_WIDTH, " ESC/BS ", "");
+  draw_field(tx, ty, line, MODAL_COLS, COLOR_META, COLOR_BG);
+  ty += FONT_HEIGHT;
+  draw_field(tx, ty, tr("Remove from SD card?", "\250Eliminar de la tarjeta SD?"),
+             MODAL_COLS, COLOR_FG, COLOR_BG);
+  ty += FONT_HEIGHT;
+  draw_field(tx, ty, tr("This cannot be undone.", "Esta acci\242n es irreversible."),
+             MODAL_COLS, COLOR_BLOCKED, COLOR_BG);
+  ty += FONT_HEIGHT + 4;
+  draw_filled_rect(tx, ty, MODAL_COLS * UI_TEXT_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
+  draw_field(tx, ty, tr(" Y ", " S "), 3, COLOR_FOOTER, COLOR_FG);
+  draw_field(tx + 3 * UI_TEXT_WIDTH, ty, tr(" Delete", " Eliminar"),
+             10, COLOR_FG, COLOR_FOOTER);
+  draw_field(tx + 15 * UI_TEXT_WIDTH, ty, " N ", 3, COLOR_FOOTER, COLOR_FG);
+  draw_field(tx + 18 * UI_TEXT_WIDTH, ty, tr(" Cancel", " Cancelar"),
+             10, COLOR_FG, COLOR_FOOTER);
+  draw_field(tx + 32 * UI_TEXT_WIDTH, ty, " ESC/BS ", 8, COLOR_FOOTER, COLOR_FG);
 }
 
 static void finish_delete(bool confirmed)
