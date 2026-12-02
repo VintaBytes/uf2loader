@@ -24,3 +24,13 @@ enum uf2_inspection_e {
   UF2_INSPECT_RAM
 };
 enum uf2_inspection_e uf2_inspect_header(const char *filename);
+
+/* Metadata from the first application block; payload size is declared, not verified. */
+typedef struct {
+  uint32_t family_id;
+  uint32_t payload_bytes;
+  uint32_t address;
+  uint8_t has_family;
+} uf2_header_info_t;
+enum uf2_inspection_e uf2_inspect_info(const char *filename, uf2_header_info_t *info);
+const char *uf2_family_name(uint32_t family_id);
