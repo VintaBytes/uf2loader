@@ -228,6 +228,7 @@ static bool bi_file_read(bi_file_t *m, uint32_t addr, void *out, size_t len)
     unsigned within = offset % FLASH_PAGE_SIZE;
     struct uf2_block *b = &_block_buf;
     if (index != m->cached) {
+      m->cached = UINT32_MAX;
       unsigned int n;
       if (f_lseek(m->fp, (FSIZE_t)(index + m->skip) * sizeof(*b)) != FR_OK ||
           f_read(m->fp, b, sizeof(*b), &n) != FR_OK || n != sizeof(*b) ||
