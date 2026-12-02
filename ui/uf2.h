@@ -34,3 +34,10 @@ typedef struct {
 } uf2_header_info_t;
 enum uf2_inspection_e uf2_inspect_info(const char *filename, uf2_header_info_t *info);
 const char *uf2_family_name(uint32_t family_id);
+
+/* Optional Pico SDK metadata; unsupported or absent fields remain empty. */
+typedef struct {
+  char name[64];
+  char version[40];
+} uf2_program_info_t;
+void uf2_read_program_info(const char *filename, uf2_program_info_t *info);
