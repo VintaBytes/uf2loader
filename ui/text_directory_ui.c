@@ -676,7 +676,7 @@ static void begin_delete(void)
   delete_open = true;
 
   /* Overlay only the dialog rectangle; redraw the list when it closes. */
-  enum { MODAL_COLS = 46, MODAL_PAD = 6 };
+  enum { MODAL_COLS = 42, MODAL_PAD = 6 };
   const int w = MODAL_COLS * UI_TEXT_WIDTH + 2 * MODAL_PAD;
   const int x = (UI_WIDTH - w) / 2;
   const int tx = x + MODAL_PAD;
@@ -686,6 +686,9 @@ static void begin_delete(void)
   const int y = (UI_HEIGHT - h) / 2;
   int ty = y + MODAL_PAD;
 
+  /* A one-character black gutter separates the modal from the directory. */
+  draw_filled_rect(x - UI_TEXT_WIDTH, y - FONT_HEIGHT,
+                   w + 2 * UI_TEXT_WIDTH, h + 2 * FONT_HEIGHT, COLOR_BG);
   draw_filled_rect(x, y, w, h, COLOR_WARNING);
   draw_filled_rect(x + 1, y + 1, w - 2, h - 2, COLOR_BG);
   draw_field(tx, ty, tr("DELETE UF2 FILE?", "\250ELIMINAR ARCHIVO UF2?"),
