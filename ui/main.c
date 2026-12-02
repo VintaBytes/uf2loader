@@ -15,6 +15,7 @@
 #include <pico.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 
 #include "hardware/gpio.h"
@@ -148,6 +149,7 @@ void final_selection_callback(const char *path)
   {
     // Reboot into current app
     reboot();
+    return;
   }
 
   // Trigger firmware loading with the selected path
@@ -156,7 +158,7 @@ void final_selection_callback(const char *path)
   size_t path_len = strlen(path);
   size_t ext_len = strlen(extension);
 
-  if (path_len < ext_len || strcmp(path + path_len - ext_len, extension) != 0)
+  if (path_len < ext_len || strcasecmp(path + path_len - ext_len, extension) != 0)
   {
     DEBUG_PRINT("not a uf2: %s\n", path);
     snprintf(status_message, sizeof(status_message), "ERR: File must be .uf2");
