@@ -627,7 +627,7 @@ static void ui_draw_status_bar(void)
         case UF2_INSPECT_MATCH: hint = tr("Enter: validate/load   F2: info", "Enter: valida/carga   F2: info"); break;
         case UF2_INSPECT_WARNING: hint = tr("! Unusual flash start; Enter to check", "! Inicio flash inusual; Enter verifica"); color = COLOR_WARNING; break;
         case UF2_INSPECT_BLOCKED: hint = tr("X Invalid or incompatible UF2", "X UF2 inv\240lido o incompatible"); color = COLOR_BLOCKED; break;
-        case UF2_INSPECT_RAM: hint = tr("R RAM target; full check pending", "R Destino RAM; falta validaci\242n total"); color = COLOR_PATH; break;
+        case UF2_INSPECT_RAM: hint = tr("R RAM target; Enter to validate", "R Destino RAM; Enter valida"); color = COLOR_PATH; break;
         default: hint = tr("? Target unknown; Enter to check", "? Destino desconocido; Enter verifica"); color = COLOR_PATH; break;
       }
       if (entry->inspection == UF2_INSPECT_BLOCKED) type = tr("X UF2 REJECTED", "X UF2 RECHAZADO");
@@ -725,7 +725,7 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, 169, tr("! Unusual flash start", "! Inicio flash inusual"), COLOR_WARNING, COLOR_BG);
   draw_text(TEXT_X, 182, tr("X Invalid or incompatible UF2", "X UF2 inv\240lido o incompatible"), COLOR_BLOCKED, COLOR_BG);
   draw_text(TEXT_X, 195, tr("? Unknown target / read error", "? Destino desconocido / error de lectura"), COLOR_PATH, COLOR_BG);
-  draw_text(TEXT_X, 208, tr("R RAM target (not fully checked)", "R Destino RAM (sin validaci\242n total)"), COLOR_PATH, COLOR_BG);
+  draw_text(TEXT_X, 208, tr("R RAM target (header only)", "R Destino RAM (solo cabecera)"), COLOR_PATH, COLOR_BG);
   draw_text(TEXT_X, 221, tr("F2: UF2 information (in directory)", "F2: Informaci\242n UF2 (en directorio)"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 234, tr("Header check does not guarantee boot.", "La cabecera no garantiza el arranque."), COLOR_META, COLOR_BG);
   draw_text(TEXT_X, 247, tr("Delete: Y/N; ESC/BS cancel", "Borrar: S/N; ESC/BS cancelan"), COLOR_FG, COLOR_BG);
@@ -897,9 +897,15 @@ static void show_file_info(void)
   const int tx = x + PAD;
   size_t len = strlen(e->name);
   int rows = (len + COLS - 1) / COLS;
-  int h = 2 * PAD + (rows + 8) * FONT_HEIGHT + 4;
+  int h = 2 * PAD + (rows + 10) * FONT_HEIGHT + 4;
   int y = (UI_HEIGHT - h) / 2, ty = y + PAD;
   char line[COLS + 1];
+  static uf2_program_info_t program;
+  static char path[512];
+  memset(&program, 0, sizeof(program));
+  int path_len = snprintf(path, sizeof(path), "%s/%s", current_path, e->name);
+  if (path_len >= 0 && path_len < (int)sizeof(path))
+    uf2_read_program_info(path, &program);
   info_open = true;
   draw_filled_rect(x-GUTTER, y-GUTTER, w+2*GUTTER, h+2*GUTTER, COLOR_BG);
   draw_filled_rect(x,y,w,h,COLOR_PATH);
@@ -911,6 +917,10 @@ static void show_file_info(void)
     memcpy(line,e->name+p,n); line[n]=0;
     draw_field(tx,ty,line,COLS,COLOR_FG,COLOR_BG); ty+=FONT_HEIGHT;
   }
+  snprintf(line,sizeof(line),"%s: %s",tr("Name","Nombre"),program.name[0]?program.name:tr("not available","no disponible"));
+  draw_field(tx,ty,line,COLS,COLOR_FG,COLOR_BG); ty+=FONT_HEIGHT;
+  snprintf(line,sizeof(line),"%s: %s",tr("Version","Versi\242n"),program.version[0]?program.version:tr("not available","no disponible"));
+  draw_field(tx,ty,line,COLS,COLOR_FG,COLOR_BG); ty+=FONT_HEIGHT;
   const char *family = e->header.has_family ? uf2_family_name(e->header.family_id) : NULL;
   if (family) snprintf(line,sizeof(line),"%s: %s",tr("Family","Familia"),family);
   else if (e->header.has_family) snprintf(line,sizeof(line),"ID: 0x%08lX",(unsigned long)e->header.family_id);
@@ -925,7 +935,7 @@ static void show_file_info(void)
   else snprintf(line,sizeof(line),"%s",tr("Start address: unknown","Direcci\242n inicial: desconocida"));
   draw_field(tx,ty,line,COLS,COLOR_META,COLOR_BG); ty+=FONT_HEIGHT;
   draw_field(tx,ty,tr("Header data only; not proof of boot.","Solo cabecera; no garantiza arranque."),COLS,COLOR_WARNING,COLOR_BG); ty+=FONT_HEIGHT;
-  draw_field(tx,ty,e->inspection==UF2_INSPECT_BLOCKED?tr("X Rejected","X Rechazado"):tr("Full validation on load (flash).","Validaci\242n completa al cargar (flash)."),COLS,e->inspection==UF2_INSPECT_BLOCKED?COLOR_BLOCKED:COLOR_META,COLOR_BG); ty+=FONT_HEIGHT;
+  draw_field(tx,ty,e->inspection==UF2_INSPECT_BLOCKED?tr("X Rejected","X Rechazado"):tr("Structure checked on load.","Estructura verificada al cargar."),COLS,e->inspection==UF2_INSPECT_BLOCKED?COLOR_BLOCKED:COLOR_META,COLOR_BG); ty+=FONT_HEIGHT;
   draw_filled_rect(tx,ty,COLS*UI_TEXT_WIDTH,FONT_HEIGHT,COLOR_FOOTER);
   draw_field(tx,ty," F2/ESC/BS ",11,COLOR_FOOTER,COLOR_FG);
   draw_field(tx+11*UI_TEXT_WIDTH,ty,tr(" Close"," Cerrar"),COLS-11,COLOR_FG,COLOR_FOOTER);
