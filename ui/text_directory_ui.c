@@ -660,6 +660,26 @@ static void ui_draw_status_bar(void)
   draw_footer();
 }
 
+/* Replace only the status row; the selected file stays visible. */
+void text_directory_ui_progress(bool checking, uint32_t done, uint32_t total)
+{
+  if (!total || help_open || delete_open || info_open) return;
+  if (done > total) done = total;
+  unsigned percent = (unsigned)((uint64_t)done * 100u / total);
+  char label[24];
+  snprintf(label, sizeof(label), "%s %u%%",
+           checking ? tr("Check", "Validar") : tr("Write", "Grabar"), percent);
+  const int y = META_Y + 2 * FONT_HEIGHT;
+  draw_filled_rect(0, y, UI_WIDTH, FONT_HEIGHT, COLOR_BG);
+  draw_field(TEXT_X, y, label, 20, COLOR_FG, COLOR_BG);
+  const int bx = 122, bw = 196;
+  draw_filled_rect(bx, y + 2, bw, 9, COLOR_RULE);
+  draw_filled_rect(bx + 1, y + 3, bw - 2, 7, COLOR_BG);
+  int fill = (bw - 2) * percent / 100;
+  if (fill) draw_filled_rect(bx + 1, y + 3, fill, 7,
+                            checking ? COLOR_PATH : COLOR_CURRENT);
+}
+
 void text_directory_ui_update_title()
 {
   if (help_open || delete_open || info_open) return;
@@ -709,7 +729,7 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, 221, tr("F2: UF2 information (in directory)", "F2: Informaci\242n UF2 (en directorio)"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 234, tr("Header check does not guarantee boot.", "La cabecera no garantiza el arranque."), COLOR_META, COLOR_BG);
   draw_text(TEXT_X, 247, tr("Delete: Y/N; ESC/BS cancel", "Borrar: S/N; ESC/BS cancelan"), COLOR_FG, COLOR_BG);
-  draw_text(TEXT_X, 260, tr("Language: English", "Idioma: Espa\244ol"), COLOR_PATH, COLOR_BG);
+  draw_text(TEXT_X, 260, tr("F3/F4       First/last entry", "F3/F4       Primera/\243ltima entrada"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 273, tr("F2 toggles EN/ES for this session", "F2 alterna EN/ES en esta sesi\242n"), COLOR_META, COLOR_BG);
   draw_rule(305);
   draw_filled_rect(0, FOOTER_Y, UI_WIDTH, FONT_HEIGHT, COLOR_FOOTER);
@@ -996,6 +1016,12 @@ void process_key_event()
             }
         }
       }
+      break;
+    case 0x83: /* F3 */
+      move_selection(-selected_index);
+      break;
+    case 0x84: /* F4 */
+      if (entry_count > 0) move_selection(entry_count - 1 - selected_index);
       break;
     case KEY_F2:
       show_file_info();
