@@ -404,38 +404,29 @@ bool MMC_disk_read(uint8_t *buff,     /* Pointer to the data buffer to store rea
 /* Write Sector(s)                                                       */
 /*-----------------------------------------------------------------------*/
 
-bool MMC_disk_write(const uint8_t *buff, /* Pointer to the data to be written */
-                    int sector,          /* Start sector number (LBA) */
-                    unsigned int count   /* Sector count (1..128) */
-)
+/* Use single-sector transactions for reliable FAT metadata updates. */
+bool MMC_disk_write(const uint8_t *buff, int sector, unsigned int count)
 {
+  if (!MMC_disk_ready() || !buff || !count || sector < 0) return false;
   uint32_t sect = (uint32_t)sector;
+  for (unsigned int i = 0; i < count; ++i) {
+    uint32_t address = sect + i;
+    if (!(CardType & CT_BLOCK)) address *= 512;
+    bool ok = send_cmd(CMD24, address) == 0 &&
+              xmit_datablock(buff + i * 512u, 0xFE) &&
+              wait_ready();
+    deselect();
+    if (!ok) return false;
+  }
+  return true;
+}
 
+bool MMC_sync(void)
+{
   if (!MMC_disk_ready()) return false;
-
-  if (!(CardType & CT_BLOCK)) sect *= 512; /* Convert LBA to byte address if needed */
-
-  if (count == 1)
-  {                                  /* Single block write */
-    if ((send_cmd(CMD24, sect) == 0) /* WRITE_BLOCK */
-        && xmit_datablock(buff, 0xFE))
-      count = 0;
-  }
-  else
-  { /* Multiple block write */
-    if (CardType & CT_SDC) send_cmd(ACMD23, count);
-    send_cmd(CMD23, count);
-    if (send_cmd(CMD25, sect) == 0)
-    { /* WRITE_MULTIPLE_BLOCK */
-      _xmit_datablock(buff, 0xFC, count * 512, false);
-      count = 0;
-      // if (!_xmit_datablock(0, 0xFD, 512, false)) /* STOP_TRAN token */
-      //   count = 1;
-    }
-  }
+  bool ok = select() != 0;
   deselect();
-
-  return (count == 0);
+  return ok;
 }
 
 /*-----------------------------------------------------------------------*/
