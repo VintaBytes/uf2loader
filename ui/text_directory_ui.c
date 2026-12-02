@@ -562,6 +562,7 @@ static void ui_clear_directory_list(void)
   /* Only the real Current App entry may remain accessible while FAT is unmounted. */
   entry_count = (entry_count > 0 && entries[0].type == ENTRY_IS_LAST_APP) ? 1 : 0;
   selected_index = last_selected_index = 0;
+  listing_truncated = false;
   help_open = false;
   delete_open = false;
   info_open = false;
@@ -623,7 +624,7 @@ static void ui_draw_status_bar(void)
     } else {
       type = tr("UF2 FILE", "ARCHIVO UF2");
       switch (entry->inspection) {
-        case UF2_INSPECT_MATCH: hint = tr("Family matches; Enter to validate/load", "Familia compatible; Enter valida/carga"); break;
+        case UF2_INSPECT_MATCH: hint = tr("Enter: validate/load   F2: info", "Enter: valida/carga   F2: info"); break;
         case UF2_INSPECT_WARNING: hint = tr("! Unusual flash start; Enter to check", "! Inicio flash inusual; Enter verifica"); color = COLOR_WARNING; break;
         case UF2_INSPECT_BLOCKED: hint = tr("X Invalid or incompatible UF2", "X UF2 inv\240lido o incompatible"); color = COLOR_BLOCKED; break;
         case UF2_INSPECT_RAM: hint = tr("R RAM target; full check pending", "R Destino RAM; falta validaci\242n total"); color = COLOR_PATH; break;
@@ -738,7 +739,7 @@ static void move_page(int direction)
 
 void enter_dir(void)
 {
-  char new_path[512];
+  static char new_path[512];
   int n = snprintf(new_path, sizeof(new_path), "%s/%s", current_path, entries[selected_index].name);
   if (n < 0 || n >= (int)sizeof(new_path)) {
     text_directory_ui_set_status("ERR: Path too long");
@@ -986,7 +987,7 @@ void process_key_event()
           default:
             if (final_callback)
             {
-              char final_selected[512];
+              static char final_selected[512];
               int n = snprintf(final_selected, sizeof(final_selected), "%s/%s", current_path,
                                entries[selected_index].name);
               if (n < 0 || n >= (int)sizeof(final_selected))
@@ -1037,7 +1038,7 @@ void text_directory_ui_set_status(const char *msg)
       (!strcmp(msg, "ERR: Bad UF2 file") || !strcmp(msg, "ERR: Not for this device") ||
        !strncmp(msg, "ERR: UF2 target: ", 17) || !strncmp(msg, "ERR: UF2 rejected (", 19))) {
     entries[selected_index].inspection = UF2_INSPECT_BLOCKED;
-    if (!help_open && !delete_open) ui_draw_directory_entry(selected_index);
+    if (!help_open && !delete_open && !info_open) ui_draw_directory_entry(selected_index);
   }
   if (strcmp(status_message, msg) == 0)
   {
