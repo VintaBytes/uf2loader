@@ -74,7 +74,11 @@ _Static_assert(FOOTER_Y + FONT_HEIGHT <= UI_HEIGHT, "footer outside screen");
 _Static_assert(TEXT_X + TEXT_COLS * UI_TEXT_WIDTH <= UI_WIDTH, "text outside screen");
 
 // Maximum number of directory entries
+#if PICO_RP2350
+#define MAX_ENTRIES 512
+#else
 #define MAX_ENTRIES 128
+#endif
 
 enum entry_type_e
 {
@@ -109,6 +113,7 @@ typedef struct
 // Global variables for UI state
 static char current_path[512] = FW_PATH;  // Current directory path
 static dir_entry_t entries[MAX_ENTRIES];  // Directory entries
+static bool listing_truncated = false;
 static int entry_count = 0;               // Number of entries in the current directory
 static int last_selected_index = 0, selected_index = 0;
 static int page_index = 0;
@@ -325,12 +330,71 @@ bool has_suffix(const char *filename, const char *suffix)
   return strcasecmp(filename + len_filename - len_suffix, suffix) == 0;
 }
 
+/* Stable natural order: compare digit runs without integer overflow.
+ * Equal names retain their original directory order. */
+static unsigned char ascii_fold(unsigned char c)
+{
+  return c >= 'A' && c <= 'Z' ? c + ('a' - 'A') : c;
+}
+
+static bool ascii_digit(unsigned char c) { return c >= '0' && c <= '9'; }
+
+static int natural_compare(const char *a, const char *b)
+{
+  while (*a && *b) {
+    if (ascii_digit(*a) && ascii_digit(*b)) {
+      const char *ae = a, *be = b, *az = a, *bz = b;
+      while (ascii_digit(*ae)) ++ae;
+      while (ascii_digit(*be)) ++be;
+      while (az < ae && *az == '0') ++az;
+      while (bz < be && *bz == '0') ++bz;
+      size_t al = ae - az, bl = be - bz;
+      if (al != bl) return al < bl ? -1 : 1;
+      int c = memcmp(az, bz, al);
+      if (c) return c < 0 ? -1 : 1;
+      a = ae; b = be;
+      continue;
+    }
+    int c = (int)ascii_fold(*a) - (int)ascii_fold(*b);
+    if (c) return c;
+    ++a; ++b;
+  }
+  return (int)ascii_fold(*a) - (int)ascii_fold(*b);
+}
+
+static int entry_rank(int type)
+{
+  return type == ENTRY_IS_LAST_APP ? 0 : type == ENTRY_IS_DIR ? 1 : 2;
+}
+
+static bool entry_before(const dir_entry_t *a, const dir_entry_t *b)
+{
+  int ar = entry_rank(a->type), br = entry_rank(b->type);
+  return ar != br ? ar < br : natural_compare(a->name, b->name) < 0;
+}
+
+static void sort_directory(void)
+{
+  /* Stable insertion sort, no extra directory-sized allocation. */
+  static dir_entry_t temp;
+  for (int i = 1; i < entry_count; ++i) {
+    temp = entries[i];
+    int j = i;
+    while (j > 0 && entry_before(&temp, &entries[j - 1])) {
+      entries[j] = entries[j - 1];
+      --j;
+    }
+    entries[j] = temp;
+  }
+}
+
 // Load directory entries into the global entries array
 static void load_directory(const char *path)
 {
   DIR dir;
   FILINFO fno;
 
+  listing_truncated = false;
   FRESULT res = f_opendir(&dir, path);
   if (res != FR_OK)
   {
@@ -345,13 +409,14 @@ static void load_directory(const char *path)
     entry_count = 1;
   }
 
-  while ((f_readdir(&dir, &fno)) == FR_OK && entry_count < MAX_ENTRIES)
+  while ((f_readdir(&dir, &fno)) == FR_OK)
   {
     if (fno.fname[0] == 0) break;                                // end of dir
     if (fno.fname[0] == '.') continue;                           // hide dotfiles
     if (fno.fattrib & AM_HID || fno.fattrib & AM_SYS) continue;  // hide hidden files
     bool is_dir = (fno.fattrib & AM_DIR) != 0;
     if (!is_dir && !has_suffix(fno.fname, ".uf2")) continue;
+    if (entry_count >= MAX_ENTRIES) { listing_truncated = true; break; }
 
     strlcpy(entries[entry_count].name, fno.fname, sizeof(entries[entry_count].name));
 
@@ -362,6 +427,7 @@ static void load_directory(const char *path)
     entry_count++;
   }
   f_closedir(&dir);
+  sort_directory();
   static char inspect_path[512];
   for (int i = 0; i < entry_count; ++i) {
     if (entries[i].type != ENTRY_IS_FILE) continue;
@@ -392,7 +458,7 @@ static void ui_draw_empty_tip()
 void text_directory_ui_update_path(void)
 {
   char path[44];
-  char counter[10];
+  char counter[12];
   draw_filled_rect(0, PATH_Y, UI_WIDTH, FONT_HEIGHT, COLOR_BG);
   if (!sd_insert_state) {
     fit_text(tr("SD card not found", "Tarjeta SD ausente"), path, sizeof(path), 43);
@@ -402,9 +468,9 @@ void text_directory_ui_update_path(void)
     else snprintf(path, sizeof(path), "SD:...%s", current_path + len - 37);
   }
   draw_field(TEXT_X, PATH_Y, path, 43, COLOR_PATH, COLOR_BG);
-  snprintf(counter, sizeof(counter), "%d/%d", entry_count ? selected_index + 1 : 0, entry_count);
+  snprintf(counter, sizeof(counter), "%d/%d%s", entry_count ? selected_index + 1 : 0, entry_count, listing_truncated ? "+" : "");
   draw_field(UI_WIDTH - 1 - (int)strlen(counter) * UI_TEXT_WIDTH,
-             PATH_Y, counter, (int)strlen(counter), COLOR_META, COLOR_BG);
+             PATH_Y, counter, (int)strlen(counter), listing_truncated ? COLOR_WARNING : COLOR_META, COLOR_BG);
   draw_rule(27);
 }
 
@@ -599,7 +665,8 @@ static void ui_draw_help(void)
   draw_text(TEXT_X, TITLE_Y, tr("PicoLoader - Help", "PicoLoader - Ayuda"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, PATH_Y, tr("Keyboard", "Teclado"), COLOR_PATH, COLOR_BG);
   draw_rule(27);
-  draw_text(TEXT_X, 42, tr("\030 / \031       Select entry", "\030 / \031       Seleccionar entrada"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 29, tr("\030 / \031       Select entry", "\030 / \031       Seleccionar entrada"), COLOR_FG, COLOR_BG);
+  draw_text(TEXT_X, 42, tr("Left/Right  Previous/Next page", "Izq./Der.   P\240gina anterior/siguiente"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 55, tr("Enter       Open / Load", "Enter       Abrir / Cargar"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 68, tr("Backspace   Parent directory", "Backspace   Carpeta anterior"), COLOR_FG, COLOR_BG);
   draw_text(TEXT_X, 81, tr("F1          Close help", "F1          Cerrar ayuda"), COLOR_FG, COLOR_BG);
@@ -634,6 +701,15 @@ void move_selection(int dir)
   ui_draw_directory_list();
 }
 
+static void move_page(int direction)
+{
+  if (entry_count <= 0) return;
+  int target = selected_index + direction * ITEMS_PER_PAGE;
+  if (target < 0) target = 0;
+  if (target >= entry_count) target = entry_count - 1;
+  move_selection(target - selected_index);
+}
+
 void enter_dir(void)
 {
   char new_path[512];
@@ -652,9 +728,18 @@ void leave_dir(void)
 {
   if (strcmp(current_path, FW_PATH) != 0) {
     char *last_slash = strrchr(current_path, '/');
-    if (last_slash) *last_slash = '\0';
+    static char child[256];
+    if (!last_slash) return;
+    strlcpy(child, last_slash + 1, sizeof(child));
+    *last_slash = '\0';
     if (current_path[0] == '\0') strlcpy(current_path, FW_PATH, sizeof(current_path));
     load_directory(current_path);
+    for (int i = 0; i < entry_count; ++i) {
+      if (entries[i].type == ENTRY_IS_DIR && !strcmp(entries[i].name, child)) {
+        selected_index = i;
+        break;
+      }
+    }
     status_message[0] = '\0';
     ui_refresh();
   }
@@ -686,9 +771,10 @@ static void begin_delete(void)
   const int y = (UI_HEIGHT - h) / 2;
   int ty = y + MODAL_PAD;
 
-  /* A one-character black gutter separates the modal from the directory. */
-  draw_filled_rect(x - UI_TEXT_WIDTH, y - FONT_HEIGHT,
-                   w + 2 * UI_TEXT_WIDTH, h + 2 * FONT_HEIGHT, COLOR_BG);
+  /* Pixel-based dialog standard: six black pixels on every side. */
+  enum { MODAL_GUTTER = 6 };
+  draw_filled_rect(x - MODAL_GUTTER, y - MODAL_GUTTER,
+                   w + 2 * MODAL_GUTTER, h + 2 * MODAL_GUTTER, COLOR_BG);
   draw_filled_rect(x, y, w, h, COLOR_WARNING);
   draw_filled_rect(x + 1, y + 1, w - 2, h - 2, COLOR_BG);
   draw_field(tx, ty, tr("DELETE UF2 FILE?", "\250ELIMINAR ARCHIVO UF2?"),
@@ -793,6 +879,12 @@ void process_key_event()
       break;
     case KEY_ARROW_DOWN:
       move_selection(1);
+      break;
+    case KEY_ARROW_LEFT:
+      move_page(-1);
+      break;
+    case KEY_ARROW_RIGHT:
+      move_page(1);
       break;
     case KEY_ENTER:
       if (entry_count <= 0)
