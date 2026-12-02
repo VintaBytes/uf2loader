@@ -37,9 +37,9 @@ static struct uf2_block _block_buf __attribute((aligned(256)));
 static prog_state_t s __attribute((aligned(4)));
 
 /* Format only a family actually observed in a rejected UF2 block. */
-const char *uf2_rejected_family_name(void)
+const char *uf2_family_name(uint32_t family_id)
 {
-  switch (s.family_id)
+  switch (family_id)
   {
     case RP2040_FAMILY_ID: return "RP2040";
     case RP2350_ARM_NS_FAMILY_ID: return "RP2350 ARM NS";
@@ -48,6 +48,8 @@ const char *uf2_rejected_family_name(void)
     default: return NULL;
   }
 }
+
+const char *uf2_rejected_family_name(void) { return uf2_family_name(s.family_id); }
 
 uint32_t uf2_rejected_family_id(void) { return s.family_id; }
 
@@ -134,17 +136,19 @@ bool handle_boot_stage2(const struct uf2_block* b) { return false; }
 #endif
 
 /* Inspect at most two headers, without changing loader state or flash. */
-enum uf2_inspection_e __attribute__((optimize("-O0"))) uf2_inspect_header(const char *filename)
+enum uf2_inspection_e __attribute__((optimize("-O0"))) uf2_inspect_info(const char *filename, uf2_header_info_t *info)
 {
   FIL fp;
   struct uf2_block *b = &_block_buf;
   unsigned int n;
   enum uf2_inspection_e result = UF2_INSPECT_UNKNOWN;
+  if (info) memset(info, 0, sizeof(*info));
   if (f_open(&fp, filename, FA_READ) != FR_OK) return result;
   if (!f_size(&fp) || f_size(&fp) % sizeof(*b)) {
     result = UF2_INSPECT_BLOCKED;
     goto done;
   }
+  bool legacy_dummy = false;
   for (int i = 0; i < 2; ++i) {
     if (f_read(&fp, b, sizeof(*b), &n) != FR_OK) goto done;
     if (n != sizeof(*b) || b->magic_start0 != UF2_MAGIC_START0 ||
@@ -158,8 +162,19 @@ enum uf2_inspection_e __attribute__((optimize("-O0"))) uf2_inspect_header(const 
 #if PICO_RP2350
     if (!i && (b->flags & UF2_FLAG_FAMILY_ID_PRESENT) &&
         b->file_size == ABSOLUTE_FAMILY_ID && b->block_no == 0 &&
-        b->target_addr == 0x10FFFF00) continue;
+        b->target_addr == 0x10FFFF00) {
+      legacy_dummy = b->num_blocks != 2;
+      continue;
+    }
 #endif
+    if (info) {
+      info->has_family = (b->flags & UF2_FLAG_FAMILY_ID_PRESENT) != 0;
+      info->family_id = info->has_family ? b->file_size : 0;
+      info->address = b->target_addr;
+      uint32_t blocks = b->num_blocks - (legacy_dummy ? 1u : 0u);
+      if (blocks <= UINT32_MAX / FLASH_PAGE_SIZE)
+        info->payload_bytes = blocks * FLASH_PAGE_SIZE;
+    }
     if (!(b->flags & UF2_FLAG_FAMILY_ID_PRESENT)) goto done;
     if (!family_valid(b->file_size)) {
       result = UF2_INSPECT_BLOCKED;
@@ -186,6 +201,11 @@ enum uf2_inspection_e __attribute__((optimize("-O0"))) uf2_inspect_header(const 
 done:
   f_close(&fp);
   return result;
+}
+
+enum uf2_inspection_e uf2_inspect_header(const char *filename)
+{
+  return uf2_inspect_info(filename, NULL);
 }
 
 char* get_short_path(const char* path)
