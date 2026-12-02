@@ -250,11 +250,16 @@ static enum uf2_result_e __attribute__((optimize("-O0"))) preflight_flash(FIL *f
   uint32_t count = 0, total = 0, first = 0, family = 0;
   bool dummy = false, legacy = false, tagged = false;
   unsigned int n;
+  uint32_t read_blocks = 0;
+  uint32_t file_blocks = (uint32_t)(f_size(fp) / sizeof(*b));
+  text_directory_ui_progress(true, 0, file_blocks);
   for (;;)
   {
     if (f_read(fp, b, sizeof(*b), &n) != FR_OK) return UF2_UNKNOWN;
     if (!n) break;
     if (n != sizeof(*b)) return UF2_BAD;
+    ++read_blocks;
+    if (read_blocks % 100u == 0) text_directory_ui_progress(true, read_blocks, file_blocks);
     if (b->magic_start0 != UF2_MAGIC_START0 ||
         b->magic_start1 != UF2_MAGIC_START1 || b->magic_end != UF2_MAGIC_END ||
         (b->flags & UF2_FLAG_NOT_MAIN_FLASH) || b->payload_size != FLASH_PAGE_SIZE ||
@@ -308,6 +313,7 @@ static enum uf2_result_e __attribute__((optimize("-O0"))) preflight_flash(FIL *f
     ++count;
   }
   if (!count || count != total) return UF2_BAD;
+  text_directory_ui_progress(true, file_blocks, file_blocks);
   return f_lseek(fp, 0) == FR_OK ? UF2_LOADED : UF2_UNKNOWN;
 }
 
@@ -349,8 +355,6 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
 
   struct uf2_block* b = &_block_buf;
 
-  char status[80] = "";
-
   while ((res = f_read(&fp, b, sizeof(struct uf2_block), &bytes_read)) == FR_OK)
   {
     if (bytes_read < sizeof(struct uf2_block))
@@ -374,12 +378,6 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
         continue;
       }
 
-      if (s.num_blks_written % 100 == 0)
-      {
-        snprintf(status, sizeof(status), "Loading %d/%d...", s.num_blks_written, s.num_blks);
-        text_directory_ui_set_status(status);
-      }
-
       // if block contains proginfo area, set it to all 0xFF's
       bl_proginfo_clear(b->data, b->target_addr, b->payload_size);
 
@@ -390,6 +388,8 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
       }
 
       s.num_blks_written++;
+      if (s.num_blks_written % 100u == 0 || s.num_blks_written == s.num_blks)
+        text_directory_ui_progress(false, s.num_blks_written, s.num_blks);
     }
     else
     {
@@ -420,6 +420,7 @@ enum uf2_result_e __attribute__((optimize("-O0"))) load_application_from_uf2(con
 
       s.prog_addr = b->target_addr;
       s.num_blks_written++;
+      text_directory_ui_progress(false, s.num_blks_written, s.num_blks);
     }
   }
 
